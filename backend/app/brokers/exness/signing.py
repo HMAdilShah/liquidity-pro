@@ -37,9 +37,14 @@ def load_private_key(material: str = "", path: str = "") -> Ed25519PrivateKey:
         if not isinstance(key, Ed25519PrivateKey):
             raise ValueError("Exness signing key must be Ed25519")
         return key
-    raw = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    compact = "".join(text.split())
+    if len(compact) in {64, 128} and all(character in "0123456789abcdefABCDEF" for character in compact):
+        raw_hex = bytes.fromhex(compact)
+        # Exness-generated keys are 128 hex characters: 32-byte seed, then 32-byte public key.
+        return Ed25519PrivateKey.from_private_bytes(raw_hex[:32])
+    raw = base64.urlsafe_b64decode(compact + "=" * (-len(compact) % 4))
     if len(raw) != 32:
-        raise ValueError("Ed25519 seed must be 32 bytes")
+        raise ValueError("Ed25519 seed must be 32 bytes, or the 128-character hex key from Exness")
     return Ed25519PrivateKey.from_private_bytes(raw)
 
 

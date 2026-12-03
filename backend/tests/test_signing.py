@@ -34,3 +34,14 @@ def test_signature_verifies_decoded_payload_bytes():
     assert payload["path"] == "/v1/configuration/accounts/1/account"
     pem = key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
     assert load_private_key(pem).public_key().public_bytes_raw() == key.public_key().public_bytes_raw()
+
+
+def test_exness_generated_hex_private_key_uses_the_seed():
+    key = Ed25519PrivateKey.generate()
+    seed = key.private_bytes_raw()
+    public = key.public_key().public_bytes_raw()
+    generated = (seed + public).hex()
+    assert len(generated) == 128
+    loaded = load_private_key(generated)
+    assert loaded.public_key().public_bytes_raw() == public
+    assert load_private_key(seed.hex()).public_key().public_bytes_raw() == public
