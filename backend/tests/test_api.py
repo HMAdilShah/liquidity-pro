@@ -11,6 +11,7 @@ from app.database.session import reset_engine
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'liquidity.db'}")
     monkeypatch.setenv("SEED_DEMO_DATA", "1")
+    monkeypatch.setenv("LIQUIDITYPRO_SECRETS_FILE", str(tmp_path / "exness_secrets.json"))
     get_settings.cache_clear()
     reset_engine()
     from app.main import create_app
@@ -114,6 +115,32 @@ def test_broker_discovery_reports_missing_credentials(client):
     body = client.post("/api/broker/discover").json()
     assert body["connected"] is False
     assert "EXNESS_API_KEY" in body["missing"]
+    paper = client.post("/api/paper/XAUUSD")
+    assert paper.status_code == 200
+    assert paper.json()["broker_submitted"] is False
+    backtest = client.post("/api/backtests", json={"instrument_id": "XAUUSD", "timeframe": "M15"})
+    assert backtest.status_code == 200
+    assert backtest.json()["data_status"] == "simulated"
+
+
+def test_saved_exness_credentials_are_not_returned(client):
+    secret = "local-only-private-key-value"
+    saved = client.put(
+        "/api/settings/exness",
+        json={"api_key": "key-id", "account_id": "10001", "gateway_url": "https://gateway.example/", "private_key": secret},
+    )
+    assert saved.status_code == 200
+    encoded = saved.text
+    assert secret not in encoded
+    assert "key-id" not in encoded
+    assert saved.json()["present"]["private_key"] is True
+    assert saved.json()["configured"] is True
+    assert saved.json()["values_returned"] is False
+    status = client.get("/api/settings/exness")
+    assert secret not in status.text
+    cleared = client.put("/api/settings/exness", json={"clear": True})
+    assert cleared.json()["configured"] is False
+    assert secret not in cleared.text
     macro = client.get("/api/macro").json()
     assert macro["events"] == []
     assert macro["status"] == "unavailable"

@@ -78,7 +78,7 @@ class _BrokerPageState extends State<BrokerPage> {
                 children: [
                   Text(data['connected'] == true ? 'Connected' : 'Not connected', style: const TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 8),
-                  const Text('Set EXNESS_API_KEY, EXNESS_ACCOUNT_ID, EXNESS_GATEWAY_URL, and EXNESS_PRIVATE_KEY on the backend. The gateway URL comes from the Exness DNS widget. The app does not guess it, and the secret never reaches this screen.'),
+                  const Text('Save the API key, account ID, gateway URL, and private key in Settings. This screen only reports whether they are present. Discovery runs after they are saved. The app does not guess a gateway host.'),
                   const SizedBox(height: 8),
                   Text(missing.isEmpty ? 'Credentials are present in the backend environment.' : 'Missing: ${missing.join(', ')}'),
                 ],
@@ -290,7 +290,8 @@ class AlertsPage extends StatelessWidget {
 }
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.initialUrl, required this.onSave});
+  const SettingsPage({super.key, required this.api, required this.initialUrl, required this.onSave});
+  final LiquidityApi api;
   final String initialUrl;
   final ValueChanged<String> onSave;
 
@@ -300,17 +301,120 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _controller = TextEditingController(text: widget.initialUrl);
+  final _apiKey = TextEditingController();
+  final _accountId = TextEditingController();
+  final _gateway = TextEditingController();
+  final _privateKey = TextEditingController();
+  Map<String, dynamic>? _status;
+  String? _message;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final status = await widget.api.getJson('/api/settings/exness');
+      if (mounted) setState(() => _status = status);
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _message = error.message);
+    }
+  }
+
+  Future<void> _save({bool clear = false}) async {
+    setState(() {
+      _busy = true;
+      _message = null;
+    });
+    try {
+      final status = await widget.api.putJson('/api/settings/exness', {
+        'api_key': _apiKey.text,
+        'account_id': _accountId.text,
+        'gateway_url': _gateway.text,
+        'private_key': _privateKey.text,
+        'clear': clear,
+      });
+      _apiKey.clear();
+      _accountId.clear();
+      _gateway.clear();
+      _privateKey.clear();
+      if (mounted) {
+        setState(() {
+          _status = status;
+          _message = clear ? 'Saved credentials were removed from this computer.' : 'Credentials were saved on this computer. They are not shown again.';
+        });
+      }
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _message = error.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   void dispose() {
     _controller.dispose();
+    _apiKey.dispose();
+    _accountId.dispose();
+    _gateway.dispose();
+    _privateKey.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final present = (_status?['present'] as Map?)?.cast<String, dynamic>() ?? const {};
     return ListView(
       children: [
+        const Panel(
+          child: Text('Backtesting, replay, and paper trading use the simulated market and work with these fields empty. Live broker data starts only after the four Exness values are saved here and Broker discovery succeeds.'),
+        ),
+        const SizedBox(height: 12),
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Exness credentials', style: TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  StatusPill(label: present['api_key'] == true ? 'API key saved' : 'API key missing', tone: present['api_key'] == true ? 'ok' : 'muted'),
+                  StatusPill(label: present['account_id'] == true ? 'Account saved' : 'Account missing', tone: present['account_id'] == true ? 'ok' : 'muted'),
+                  StatusPill(label: present['gateway_url'] == true ? 'Gateway saved' : 'Gateway missing', tone: present['gateway_url'] == true ? 'ok' : 'muted'),
+                  StatusPill(label: present['private_key'] == true ? 'Private key saved' : 'Private key missing', tone: present['private_key'] == true ? 'ok' : 'muted'),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(controller: _apiKey, obscureText: true, decoration: const InputDecoration(labelText: 'API key identifier', border: OutlineInputBorder())),
+              const SizedBox(height: 8),
+              TextField(controller: _accountId, decoration: const InputDecoration(labelText: 'Trading account ID', border: OutlineInputBorder())),
+              const SizedBox(height: 8),
+              TextField(controller: _gateway, decoration: const InputDecoration(labelText: 'Gateway URL from the API or DNS page', border: OutlineInputBorder())),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _privateKey,
+                minLines: 3,
+                maxLines: 6,
+                decoration: const InputDecoration(labelText: 'Private key or secret key', border: OutlineInputBorder(), helperText: 'Hex key from Exness, or your PEM. Cleared from this box after save.'),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton(onPressed: _busy ? null : () => _save(), child: Text(_busy ? 'Saving' : 'Save credentials')),
+                  OutlinedButton(onPressed: _busy ? null : () => _save(clear: true), child: const Text('Remove saved credentials')),
+                ],
+              ),
+              if (_message != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_message!)),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         const Panel(
           child: Text('Flutter Web on this computer can use http://127.0.0.1:8741. An Android device on the same network must use the computer\'s LAN address, for example http://192.168.1.20:8741. localhost on the phone points at the phone.'),
         ),

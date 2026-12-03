@@ -40,7 +40,7 @@ class _HomeShellState extends State<HomeShell> {
       _Destination('Research', Icons.biotech_outlined, ResearchPage(api: api)),
       _Destination('News', Icons.newspaper_outlined, NewsPage(api: api)),
       _Destination('Alerts', Icons.alarm_outlined, AlertsPage(api: api)),
-      _Destination('Settings', Icons.settings_outlined, SettingsPage(initialUrl: widget.baseUrl, onSave: widget.onBaseUrl)),
+      _Destination('Settings', Icons.settings_outlined, SettingsPage(api: api, initialUrl: widget.baseUrl, onSave: widget.onBaseUrl)),
     ];
     final wide = MediaQuery.sizeOf(context).width >= 1040;
     return Scaffold(

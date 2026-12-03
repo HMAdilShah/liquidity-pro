@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.brokers.exness.client import ExnessClient
-from app.core.config import get_settings
+from app.core.secrets import broker_settings, credential_status, update_saved_credentials
 from app.database.session import get_factory
 from app.models import Alert, AuditEvent, BacktestRun, Experiment, JournalEntry, Promotion, StrategyVersion
 from app.services.workstation import (
@@ -110,6 +110,14 @@ class LiveBody(BaseModel):
     idempotency_key: str | None = None
 
 
+class ExnessSettingsBody(BaseModel):
+    api_key: str | None = None
+    account_id: str | None = None
+    gateway_url: str | None = None
+    private_key: str | None = None
+    clear: bool = False
+
+
 class RiskBody(BaseModel):
     risk_fraction: float | None = None
     max_risk_fraction: float | None = None
@@ -127,7 +135,7 @@ def _runtime(request: Request, db: Session) -> dict:
     state.kill_switch = False if switch is None else bool(switch.value.get("enabled"))
     return {
         "automated_execution": bool(state.automated_execution),
-        "exness_configured": get_settings().exness_configured,
+        "exness_configured": broker_settings().exness_configured,
         "kill_switch": state.kill_switch,
     }
 
@@ -153,9 +161,22 @@ def get_instruments(db: Session = Depends(get_db)) -> dict:
     return {"instruments": instruments(db)}
 
 
+@router.get("/settings/exness")
+def get_exness_settings() -> dict:
+    return credential_status()
+
+
+@router.put("/settings/exness")
+def put_exness_settings(body: ExnessSettingsBody, db: Session = Depends(get_db)) -> dict:
+    status = update_saved_credentials(body.model_dump(), clear=body.clear)
+    db.add(AuditEvent(category="broker", message="Exness credential status updated", payload={"configured": status["configured"], "present": status["present"]}))
+    db.commit()
+    return status
+
+
 @router.post("/broker/discover")
 def discover(db: Session = Depends(get_db)) -> dict:
-    client = ExnessClient(get_settings())
+    client = ExnessClient(broker_settings())
     info = client.capabilities()
     db.add(AuditEvent(category="broker", message="Discovery requested", payload=info))
     db.commit()

@@ -63,7 +63,7 @@ class _PaperPageState extends State<PaperPage> {
     final trades = (_result?['trades'] as List?) ?? const [];
     return ListView(
       children: [
-        const Panel(child: Text('Paper trading replays stored prices through the shared strategy and records simulated fills. It does not call the broker.')),
+        const Panel(child: Text('Paper trading replays stored prices through the shared strategy and records simulated fills. It does not call the broker, and it does not need Exness credentials.')),
         const SizedBox(height: 12),
         FilledButton(onPressed: _busy ? null : _run, child: Text(_busy ? 'Running' : 'Run XAUUSD paper cycle')),
         if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!)),
@@ -120,7 +120,7 @@ class _BacktestPageState extends State<BacktestPage> {
     final metrics = (_result?['metrics'] as Map?)?.cast<String, dynamic>() ?? const {};
     return ListView(
       children: [
-        const Panel(child: Text('Backtests use the same strategy session as the chart. A result on simulated candles is not evidence of future profit. If a candle touches both stop and target, the stop is filled.')),
+        const Panel(child: Text('Backtests use the same strategy session as the chart and run with no Exness credentials. A result on simulated candles is not evidence of future profit. If a candle touches both stop and target, the stop is filled.')),
         const SizedBox(height: 12),
         FilledButton(onPressed: _busy ? null : _run, child: Text(_busy ? 'Running' : 'Backtest XAUUSD M15')),
         if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!)),

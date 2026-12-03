@@ -9,6 +9,7 @@
 7. Replay accepts a UTC timestamp. A time before the scripted retracement does not show the later BUY.
 8. Backtests and paper cycles state their fill assumptions. Paper rows land in the journal and are labeled simulated. Backtests stay on the analytics page.
 9. Research can create an experiment and a sensitivity table. Leave the approval switch off to keep production unchanged.
-10. Broker explains the missing environment variables. Filling them in and restarting the backend lets Discover mark only the symbols the account actually returns.
+10. Broker reports whether credentials are saved. Discover marks a symbol executable only when the account's instrument list returns it.
 11. Risk shows the 0.5 percent default and the kill switch. Engaging the kill switch blocks new live orders.
-12. News, positioning, and the order book remain unavailable until a real feed is configured. They do not display placeholder numbers.
+12. Settings stores the four Exness values on this computer. The boxes clear after save, and the API does not send the values back. Leave them empty to keep using backtests, replay, and paper trading.
+13. News, positioning, and the order book remain unavailable until a real feed is configured. They do not display placeholder numbers.
