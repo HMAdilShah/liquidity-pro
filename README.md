@@ -1,0 +1,70 @@
+# LiquidityPro
+
+LiquidityPro is a personal trading workstation for liquidity-sweep research, replay, backtesting, paper trading, and optional broker execution.
+
+The strategy is one shared engine. Live analysis, historical replay, backtests, paper trading, and live-order preparation all call it. Execution differences, such as spread and slippage, are recorded separately.
+
+## What works in this build
+
+- FastAPI backend with SQLite, SQLAlchemy, and Alembic.
+- A causal liquidity-sweep engine: swings, liquidity, sweep and reclaim, displacement, market-structure shift, fair value gap, order block, targets, score, and no-trade reasons.
+- Historical replay that ignores candles which had not opened, and higher-timeframe candles which had not closed.
+- Event-driven backtests and paper trading. Paper trading never submits a broker order.
+- Risk limits, a kill switch, and an in-memory automated-execution switch that returns to off on every process start.
+- An Exness adapter for the documented Trader API. It stays disconnected until credentials are present.
+- Flutter Web and Android UI. Charts on the web use TradingView Lightweight Charts. Android draws the same backend payload with a native candlestick view.
+
+## What is not live data
+
+Without Exness credentials the app serves a **simulated fixture**. The chart, scanner, replay, backtest, and paper pages label that data `simulated`. It is a deterministic price structure for development, not a gold, FX, or Bitcoin quote.
+
+Stocks and other unverified symbols are listed as candidates and are **not executable**. Macro, positioning, and order-book panels stay unavailable rather than showing estimated values.
+
+## Run the backend
+
+From the repository root, on macOS or Linux:
+
+```bash
+python3 -m venv backend/.venv
+source backend/.venv/bin/activate
+pip install -r backend/requirements.txt
+cp .env.example .env
+./scripts/run_backend.sh
+```
+
+The API listens on `0.0.0.0:8741`.
+
+```bash
+cd backend && .venv/bin/pytest
+```
+
+## Run Flutter Web
+
+```bash
+cd frontend
+flutter pub get
+flutter run -d web-server --web-hostname 0.0.0.0 --web-port 8742 --dart-define=API_BASE=http://127.0.0.1:8741
+```
+
+Open the printed web address. The chart page loads XAUUSD from the backend.
+
+## Run Android
+
+Build or run against the computer's LAN address, not `localhost`:
+
+```bash
+cd frontend
+flutter run --dart-define=API_BASE=http://192.168.1.20:8741
+```
+
+Replace the address with the machine running the backend. The same value can be saved in Settings inside the app.
+
+## Exness
+
+Copy the gateway host from the DNS widget in Exness Key Management into `EXNESS_GATEWAY_URL`. Add the API key, account id, and Ed25519 private key to `.env`. Do not commit that file. Discovery will mark an instrument executable only when the account's instrument list returns it.
+
+Automated execution stays off after every restart. Arm it only from the API `POST /api/execution/arm`, and only for that process.
+
+## Docs
+
+See `docs/` for architecture, the strategy rules, backtest assumptions, execution safety, data sources, and the user guide.

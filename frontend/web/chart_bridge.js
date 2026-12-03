@@ -1,0 +1,118 @@
+(function () {
+  function mount(elementId, payloadJson) {
+    var el = document.getElementById(elementId);
+    if (!el || !window.LightweightCharts) {
+      return;
+    }
+    if (el._lpChart) {
+      el._lpChart.remove();
+      el._lpChart = null;
+    }
+    var payload = JSON.parse(payloadJson);
+    var chart = LightweightCharts.createChart(el, {
+      layout: { background: { color: "#0e1318" }, textColor: "#c5ced6" },
+      grid: { vertLines: { color: "#1c242d" }, horzLines: { color: "#1c242d" } },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      rightPriceScale: { borderColor: "#2a3440" },
+      timeScale: { borderColor: "#2a3440", timeVisible: true, secondsVisible: false },
+      autoSize: true,
+    });
+    var series = chart.addCandlestickSeries({
+      upColor: "#3dd68c",
+      downColor: "#ff5d73",
+      borderVisible: false,
+      wickUpColor: "#3dd68c",
+      wickDownColor: "#ff5d73",
+    });
+    var rows = payload.candles || [];
+    var bars = rows.map(function (candle) {
+      return {
+        time: Math.floor(Date.parse(candle.time) / 1000),
+        open: candle.open,
+        high: candle.high,
+        low: candle.low,
+        close: candle.close,
+        volume: candle.volume || 0,
+      };
+    }).filter(function (bar) { return isFinite(bar.time); });
+    series.setData(bars);
+    var minP = Infinity;
+    var maxP = -Infinity;
+    bars.forEach(function (bar) {
+      if (bar.low < minP) minP = bar.low;
+      if (bar.high > maxP) maxP = bar.high;
+    });
+    var span = Math.max(maxP - minP, 0.0001);
+    var pad = span * 0.08;
+    var baseMin = minP;
+    var baseMax = maxP;
+    function nearPrice(price, slack) {
+      return price !== null && price !== undefined && isFinite(price) && price >= baseMin - slack && price <= baseMax + slack;
+    }
+    var volume = chart.addHistogramSeries({
+      priceFormat: { type: "volume" },
+      priceScaleId: "volume",
+    });
+    chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    volume.setData(bars.map(function (bar) {
+      return {
+        time: bar.time,
+        value: bar.volume || 0,
+        color: bar.close >= bar.open ? "rgba(61,214,140,0.35)" : "rgba(255,93,115,0.35)",
+      };
+    }));
+    var decision = payload.decision || {};
+    var levels = decision.levels || {};
+    function line(price, color, title, style, expand) {
+      if (!nearPrice(price, expand ? span * 0.45 : span * 0.2)) return;
+      if (expand) {
+        if (price < minP) minP = price;
+        if (price > maxP) maxP = price;
+      }
+      series.createPriceLine({ price: price, color: color, lineWidth: 1, title: title, lineStyle: style == null ? 2 : style, axisLabelVisible: expand !== false });
+    }
+    line(levels.entry, "#d4a853", "Entry", 2, true);
+    line(levels.stop, "#ff5d73", "Stop", 2, true);
+    line(levels.tp1, "#3dd68c", "TP1", 2, true);
+    line(levels.tp2, "#7dcea0", "TP2", 2, false);
+    line(levels.tp3, "#5dade2", "TP3", 2, false);
+    (decision.liquidity || []).filter(function (pool) {
+      return pool && pool.untouched && !pool.invalidated;
+    }).slice(-4).forEach(function (pool) {
+      line(pool.price, pool.side === "BSL" ? "#8ab4ff" : "#c792ea", pool.side || "LQ", 1, false);
+    });
+    (decision.fvgs || []).filter(function (zone) {
+      return zone && !zone.fully_mitigated && !zone.invalidated;
+    }).slice(-2).forEach(function (zone) {
+      var name = zone.direction === "bullish" ? "Bull FVG" : "Bear FVG";
+      line(zone.lower, "#5dade2", name, 0, false);
+      line(zone.upper, "#5dade2", "", 0, false);
+    });
+    (decision.order_blocks || []).filter(function (block) {
+      return block && !block.mitigated && !block.invalidated;
+    }).slice(-1).forEach(function (block) {
+      line(block.lower, "#e0a15a", "OB", 3, false);
+      line(block.upper, "#e0a15a", "", 3, false);
+    });
+    var rawMarkers = (payload.decision && payload.decision.markers) || [];
+    var markers = rawMarkers.map(function (marker, index) {
+      var labeled = index === rawMarkers.length - 1 || marker.kind === "BUY" || marker.kind === "SELL";
+      return {
+        time: Math.floor(Date.parse(marker.time) / 1000),
+        position: marker.direction === "bullish" ? "belowBar" : "aboveBar",
+        color: marker.kind === "SWEEP" ? "#d4a853" : "#8ab4ff",
+        shape: marker.direction === "bullish" ? "arrowUp" : "arrowDown",
+        text: labeled ? marker.kind : "",
+      };
+    });
+    series.setMarkers(markers);
+    series.applyOptions({
+      autoscaleInfoProvider: function () {
+        return { priceRange: { minValue: minP - pad, maxValue: maxP + pad } };
+      },
+    });
+    chart.timeScale().fitContent();
+    el._lpChart = chart;
+  }
+  window.liquidityChart = { mount: mount };
+})();

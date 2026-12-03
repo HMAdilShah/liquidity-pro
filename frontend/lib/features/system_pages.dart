@@ -1,0 +1,379 @@
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/api_client.dart';
+import '../core/widgets.dart';
+
+class InstrumentsPage extends StatelessWidget {
+  const InstrumentsPage({super.key, required this.api});
+  final LiquidityApi api;
+
+  @override
+  Widget build(BuildContext context) {
+    return RemoteView(
+      future: api.getJson('/api/instruments'),
+      builder: (data) {
+        final rows = (data['instruments'] as List?) ?? const [];
+        return ListView(
+          children: [
+            const Text('A symbol is executable only after the connected account returns it. Candidates below are unverified.'),
+            const SizedBox(height: 12),
+            for (final raw in rows)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Panel(
+                  child: Builder(
+                    builder: (context) {
+                      final row = Map<String, dynamic>.from(raw as Map);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${row['id']}  ${row['display_name']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              StatusPill(label: (row['data_status'] ?? 'unavailable').toString(), tone: row['data_status'] == 'simulated' ? 'sim' : 'muted'),
+                              StatusPill(label: row['executable'] == true ? 'executable' : 'not executable', tone: row['executable'] == true ? 'ok' : 'muted'),
+                              StatusPill(label: (row['availability'] ?? 'unverified').toString(), tone: 'muted'),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(row['notes']?.toString() ?? ''),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class BrokerPage extends StatefulWidget {
+  const BrokerPage({super.key, required this.api});
+  final LiquidityApi api;
+
+  @override
+  State<BrokerPage> createState() => _BrokerPageState();
+}
+
+class _BrokerPageState extends State<BrokerPage> {
+  late Future<Map<String, dynamic>> _future = widget.api.postJson('/api/broker/discover');
+
+  @override
+  Widget build(BuildContext context) {
+    return RemoteView(
+      future: _future,
+      builder: (data) {
+        final missing = (data['missing'] as List?) ?? const [];
+        return ListView(
+          children: [
+            Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(data['connected'] == true ? 'Connected' : 'Not connected', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  const Text('Set EXNESS_API_KEY, EXNESS_ACCOUNT_ID, EXNESS_GATEWAY_URL, and EXNESS_PRIVATE_KEY on the backend. The gateway URL comes from the Exness DNS widget. The app does not guess it, and the secret never reaches this screen.'),
+                  const SizedBox(height: 8),
+                  Text(missing.isEmpty ? 'Credentials are present in the backend environment.' : 'Missing: ${missing.join(', ')}'),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton(onPressed: () => setState(() => _future = widget.api.postJson('/api/broker/discover')), child: const Text('Check again')),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class RiskPage extends StatefulWidget {
+  const RiskPage({super.key, required this.api});
+  final LiquidityApi api;
+
+  @override
+  State<RiskPage> createState() => _RiskPageState();
+}
+
+class _RiskPageState extends State<RiskPage> {
+  late Future<Map<String, dynamic>> _future = widget.api.getJson('/api/risk');
+
+  @override
+  Widget build(BuildContext context) {
+    return RemoteView(
+      future: _future,
+      builder: (data) {
+        final risk = (data['risk'] as Map?)?.cast<String, dynamic>() ?? const {};
+        return ListView(
+          children: [
+            Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Risk per trade ${(risk['risk_fraction'] as num?) != null ? ((risk['risk_fraction'] as num) * 100).toStringAsFixed(2) : '—'}%'),
+                  Text('Maximum ${(risk['max_risk_fraction'] as num?) != null ? ((risk['max_risk_fraction'] as num) * 100).toStringAsFixed(2) : '—'}%'),
+                  Text('Daily loss limit ${(risk['daily_loss_fraction'] as num?) != null ? ((risk['daily_loss_fraction'] as num) * 100).toStringAsFixed(2) : '—'}%'),
+                  Text('Open positions cap ${risk['max_open_positions']}'),
+                  const SizedBox(height: 8),
+                  Text(risk['note']?.toString() ?? ''),
+                  Text('Kill switch: ${data['kill_switch']}'),
+                  Text('Automated execution: ${data['automated_execution']}'),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: () async {
+                await widget.api.postJson('/api/risk/kill-switch?enabled=${data['kill_switch'] != true}');
+                setState(() => _future = widget.api.getJson('/api/risk'));
+              },
+              child: Text(data['kill_switch'] == true ? 'Release kill switch' : 'Engage kill switch'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class StrategyPage extends StatelessWidget {
+  const StrategyPage({super.key, required this.api});
+  final LiquidityApi api;
+
+  @override
+  Widget build(BuildContext context) {
+    return RemoteView(
+      future: api.getJson('/api/strategy'),
+      builder: (data) {
+        final production = (data['production'] as Map?)?.cast<String, dynamic>() ?? const {};
+        return ListView(
+          children: [
+            Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Production ${production['version']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text('Minimum R ${production['min_rr']}'),
+                  Text('Displacement body ${production['displacement_body_atr']} ATR'),
+                  Text('Higher-timeframe alignment required: ${production['require_htf_alignment']}'),
+                  const SizedBox(height: 8),
+                  const Text('Research edits do not change this configuration until you explicitly promote them.'),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class ResearchPage extends StatefulWidget {
+  const ResearchPage({super.key, required this.api});
+  final LiquidityApi api;
+
+  @override
+  State<ResearchPage> createState() => _ResearchPageState();
+}
+
+class _ResearchPageState extends State<ResearchPage> {
+  Map<String, dynamic>? _result;
+  String? _error;
+  bool _approve = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      children: [
+        const Panel(child: Text('Create a research experiment, inspect sensitivity, then promote only with the approval switch on. Promotion does not arm automated execution.')),
+        const SizedBox(height: 12),
+        FilledButton(
+          onPressed: () async {
+            try {
+              final created = await widget.api.postJson('/api/research/experiments', {'name': 'Minimum R study', 'overrides': {'min_rr': 2}});
+              final sensitivity = await widget.api.postJson('/api/research/sensitivity', {'instrument_id': 'XAUUSD', 'parameter': 'min_rr', 'values': [1.2, 1.5, 2.0]});
+              setState(() {
+                _result = {'experiment': created, 'sensitivity': sensitivity};
+                _error = null;
+              });
+            } on ApiException catch (error) {
+              setState(() => _error = error.message);
+            }
+          },
+          child: const Text('Create experiment and run sensitivity'),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('I explicitly approve promotion'),
+          value: _approve,
+          onChanged: (value) => setState(() => _approve = value),
+        ),
+        OutlinedButton(
+          onPressed: _result == null
+              ? null
+              : () async {
+                  final id = (_result!['experiment'] as Map)['id'];
+                  final response = await widget.api.postJson('/api/research/promote', {'experiment_id': id, 'approve': _approve, 'notes': 'Approved from the workstation'});
+                  setState(() => _result = {..._result!, 'promotion': response});
+                },
+          child: const Text('Promote'),
+        ),
+        if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!)),
+        if (_result != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Panel(child: Text(_result.toString())),
+          ),
+      ],
+    );
+  }
+}
+
+class NewsPage extends StatelessWidget {
+  const NewsPage({super.key, required this.api});
+  final LiquidityApi api;
+
+  @override
+  Widget build(BuildContext context) {
+    return RemoteView(
+      future: api.getJson('/api/macro'),
+      builder: (data) => Align(
+        alignment: Alignment.topLeft,
+        child: Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('News and macro', style: TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              Text(data['reason']?.toString() ?? 'Unavailable'),
+              const Text('Pakistan time is available as a display preference once a real event feed is connected.'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AlertsPage extends StatelessWidget {
+  const AlertsPage({super.key, required this.api});
+  final LiquidityApi api;
+
+  @override
+  Widget build(BuildContext context) {
+    return RemoteView(
+      future: api.getJson('/api/alerts'),
+      builder: (data) {
+        final alerts = (data['alerts'] as List?) ?? const [];
+        if (alerts.isEmpty) {
+          return const Panel(child: Text('No alerts. A qualified signal creates one in-app alert and does not repeat it for the same setup.'));
+        }
+        return ListView(
+          children: [
+            for (final raw in alerts)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Panel(child: Text('${(raw as Map)['type']}: ${raw['message']}')),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key, required this.initialUrl, required this.onSave});
+  final String initialUrl;
+  final ValueChanged<String> onSave;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  late final TextEditingController _controller = TextEditingController(text: widget.initialUrl);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      children: [
+        const Panel(
+          child: Text('Flutter Web on this computer can use http://127.0.0.1:8741. An Android device on the same network must use the computer\'s LAN address, for example http://192.168.1.20:8741. localhost on the phone points at the phone.'),
+        ),
+        const SizedBox(height: 12),
+        TextField(controller: _controller, decoration: const InputDecoration(labelText: 'Backend URL', border: OutlineInputBorder())),
+        const SizedBox(height: 12),
+        FilledButton(
+          onPressed: () async {
+            final value = _controller.text.trim().replaceAll(RegExp(r'/+$'), '');
+            final preferences = await SharedPreferences.getInstance();
+            await preferences.setString('api_base', value);
+            widget.onSave(value);
+          },
+          child: const Text('Save backend URL'),
+        ),
+      ],
+    );
+  }
+}
+
+class DashboardPage extends StatelessWidget {
+  const DashboardPage({super.key, required this.api});
+  final LiquidityApi api;
+
+  @override
+  Widget build(BuildContext context) {
+    return RemoteView(
+      future: api.getJson('/api/dashboard'),
+      builder: (data) {
+        final feed = (data['data_feed'] as Map?) ?? const {};
+        final broker = (data['broker'] as Map?) ?? const {};
+        final account = (data['account'] as Map?) ?? const {};
+        return ListView(
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                StatusPill(label: broker['connected'] == true ? 'Broker connected' : 'Broker offline', tone: broker['connected'] == true ? 'ok' : 'muted'),
+                StatusPill(label: 'Data ${feed['status'] ?? 'unavailable'}', tone: feed['status'] == 'live' ? 'live' : 'sim'),
+                StatusPill(label: data['automated_execution'] == true ? 'Auto on' : 'Auto off', tone: data['automated_execution'] == true ? 'bad' : 'ok'),
+                StatusPill(label: data['kill_switch'] == true ? 'Kill switch on' : 'Kill switch off', tone: data['kill_switch'] == true ? 'bad' : 'muted'),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Panel(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Qualified setups: ${data['qualified'] ?? 0}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  Text(account['reason']?.toString() ?? 'Account snapshot unavailable.'),
+                  Text(broker['reason']?.toString() ?? ''),
+                  const SizedBox(height: 8),
+                  Text((data['macro'] as Map?)?['reason']?.toString() ?? ''),
+                  Text((data['positioning'] as Map?)?['reason']?.toString() ?? ''),
+                  Text((data['order_book'] as Map?)?['reason']?.toString() ?? ''),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
