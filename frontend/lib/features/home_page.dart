@@ -617,6 +617,10 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _readyRows() {
     final available = _orders.where(_showInList).toList();
     available.sort((a, b) {
+      final leftRate = a['win_rate'] is num ? (a['win_rate'] as num).toDouble() : -1;
+      final rightRate = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
+      final rateOrder = rightRate.compareTo(leftRate);
+      if (rateOrder != 0) return rateOrder;
       final left = DateTime.tryParse(a['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
       final right = DateTime.tryParse(b['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
       return right.compareTo(left);
@@ -651,8 +655,8 @@ class _HomePageState extends State<HomePage> {
         Text('Ready to place · ${available.length}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
         Text(since == null
-            ? 'Use Step 1, Step 2, Step 3 in each card. Newest first. A trade leaves as soon as it is invalid.'
-            : 'Newest first, since $since. Use Step 1, Step 2, Step 3 in each card. A trade leaves as soon as it is invalid.'),
+            ? 'All enabled desks together. Highest win rate first, then newest. A trade leaves as soon as it is invalid.'
+            : 'All enabled desks since $since. Highest win rate first, then newest. A trade leaves as soon as it is invalid.'),
         const SizedBox(height: 8),
         const Panel(
           child: Wrap(
