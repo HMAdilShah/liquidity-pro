@@ -65,10 +65,11 @@ async function checkSignals() {
     await write(db, "seen", alert.id, true);
     const title = `${alert.action || "Plan"} ${alert.instrument_id || ""}`.trim();
     const body = `Appeared ${alert.appeared_label || ""}. Entry ${alert.entry}  SL ${alert.stop}${percent(alert.stop, alert.entry)}  TP1 ${alert.tp1}${percent(alert.tp1, alert.entry)}  TP2 ${alert.tp2}${percent(alert.tp2, alert.entry)}  TP3 ${alert.tp3}${percent(alert.tp3, alert.entry)}`;
-    await self.registration.showNotification(title, {
+    await self.registration.showNotification(`Ready ${title}`, {
       body,
       tag: alert.id,
       renotify: true,
+      silent: false,
       data: { url: "/" },
     });
   }

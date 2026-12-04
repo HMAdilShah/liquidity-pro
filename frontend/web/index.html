@@ -58,6 +58,26 @@
         if (registration.active) registration.active.postMessage({ type: "check" });
         return permission;
       },
+      sound: function () {
+        var Context = window.AudioContext || window.webkitAudioContext;
+        if (!Context) return;
+        var audio = new Context();
+        function beep(frequency, at) {
+          var osc = audio.createOscillator();
+          var gain = audio.createGain();
+          osc.type = "sine";
+          osc.frequency.value = frequency;
+          gain.gain.setValueAtTime(0.0001, audio.currentTime + at);
+          gain.gain.exponentialRampToValueAtTime(0.09, audio.currentTime + at + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + at + 0.28);
+          osc.connect(gain);
+          gain.connect(audio.destination);
+          osc.start(audio.currentTime + at);
+          osc.stop(audio.currentTime + at + 0.3);
+        }
+        beep(784, 0);
+        beep(1046, 0.18);
+      },
       ping: function () {
         if (!("serviceWorker" in navigator)) return;
         var controller = navigator.serviceWorker.controller;

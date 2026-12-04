@@ -9,15 +9,32 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 FEEDS = {
-    "XAUUSD": {"vendor_symbol": "GC=F", "note": "COMEX gold futures via Yahoo Finance. Not an Exness XAUUSD spot quote."},
+    "XAUUSD247": {"vendor_symbol": "PAXG-USD", "note": "24/7 gold. Pax Gold on Yahoo Finance, which keeps printing through the weekend. This is not the broker's XAUUSD247 quote."},
+    "XAUUSD": {"vendor_symbol": "GC=F", "note": "COMEX gold futures via Yahoo Finance. The session closes over the weekend. Not an Exness spot quote."},
     "XAGUSD": {"vendor_symbol": "SI=F", "note": "COMEX silver futures via Yahoo Finance. Not an Exness spot quote."},
     "XCUUSD": {"vendor_symbol": "HG=F", "note": "COMEX copper futures via Yahoo Finance. Not an Exness spot quote."},
     "EURUSD": {"vendor_symbol": "EURUSD=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
     "GBPUSD": {"vendor_symbol": "GBPUSD=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
     "USDJPY": {"vendor_symbol": "USDJPY=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "AUDUSD": {"vendor_symbol": "AUDUSD=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "NZDUSD": {"vendor_symbol": "NZDUSD=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "USDCAD": {"vendor_symbol": "USDCAD=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "USDCHF": {"vendor_symbol": "USDCHF=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "EURGBP": {"vendor_symbol": "EURGBP=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "EURJPY": {"vendor_symbol": "EURJPY=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "GBPJPY": {"vendor_symbol": "GBPJPY=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "AUDJPY": {"vendor_symbol": "AUDJPY=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
     "BTCUSD": {"vendor_symbol": "BTC-USD", "note": "Yahoo Finance BTC-USD. Not an Exness crypto CFD."},
+    "ETHUSD": {"vendor_symbol": "ETH-USD", "note": "Yahoo Finance ETH-USD. Not an Exness crypto CFD."},
+    "SOLUSD": {"vendor_symbol": "SOL-USD", "note": "Yahoo Finance SOL-USD. Not an Exness crypto CFD."},
+    "XRPUSD": {"vendor_symbol": "XRP-USD", "note": "Yahoo Finance XRP-USD. Not an Exness crypto CFD."},
     "USOIL": {"vendor_symbol": "CL=F", "note": "NYMEX crude futures via Yahoo Finance. Not an Exness USOIL quote."},
+    "UKOIL": {"vendor_symbol": "BZ=F", "note": "Brent crude futures via Yahoo Finance. Not an Exness UKOIL quote."},
     "US500": {"vendor_symbol": "^GSPC", "note": "S&P 500 index via Yahoo Finance. Not an Exness US500 CFD."},
+    "US100": {"vendor_symbol": "^NDX", "note": "Nasdaq 100 index via Yahoo Finance. Not an Exness US100 CFD."},
+    "US30": {"vendor_symbol": "^DJI", "note": "Dow Jones index via Yahoo Finance. Not an Exness US30 CFD."},
+    "DE40": {"vendor_symbol": "^GDAXI", "note": "DAX index via Yahoo Finance. Not an Exness DE40 CFD."},
+    "UK100": {"vendor_symbol": "^FTSE", "note": "FTSE 100 index via Yahoo Finance. Not an Exness UK100 CFD."},
 }
 
 SOURCE = "yahoo_finance"

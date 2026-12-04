@@ -11,7 +11,24 @@ from app.models import AppSetting, CandleRow, Instrument, StrategyVersion
 from app.strategy.types import StrategyConfig
 
 CANDIDATES = [
+    ("XAUUSD247", "Gold 24/7", "metal", "Weekend gold. The public price is Pax Gold, which trades through Saturday and Sunday. It is not the broker XAUUSD247 quote."),
     ("XAUUSD", "Gold", "metal", "Metals do not use equity-session hours. Weekend closure follows the configured market calendar until broker sessions are verified."),
+    ("ETHUSD", "Ether", "crypto", "Crypto is continuous. This row is not broker-verified."),
+    ("SOLUSD", "Solana", "crypto", "Crypto is continuous. This row is not broker-verified."),
+    ("XRPUSD", "XRP", "crypto", "Crypto is continuous. This row is not broker-verified."),
+    ("AUDUSD", "Australian Dollar", "forex", "Candidate only."),
+    ("NZDUSD", "New Zealand Dollar", "forex", "Candidate only."),
+    ("USDCAD", "US Dollar / Canadian Dollar", "forex", "Candidate only."),
+    ("USDCHF", "US Dollar / Swiss Franc", "forex", "Candidate only."),
+    ("EURGBP", "Euro / Pound", "forex", "Candidate only."),
+    ("EURJPY", "Euro / Yen", "forex", "Candidate only."),
+    ("GBPJPY", "Pound / Yen", "forex", "Candidate only."),
+    ("AUDJPY", "Australian Dollar / Yen", "forex", "Candidate only."),
+    ("UKOIL", "Brent", "energy", "Energy candidate. Not executable until verified."),
+    ("US100", "US 100", "index", "Index candidate. Not assumed to be offered by the account."),
+    ("US30", "US 30", "index", "Index candidate. Not assumed to be offered by the account."),
+    ("DE40", "Germany 40", "index", "Index candidate. Not assumed to be offered by the account."),
+    ("UK100", "UK 100", "index", "Index candidate. Not assumed to be offered by the account."),
     ("XAGUSD", "Silver", "metal", "Candidate only. Not verified against the connected account."),
     ("XCUUSD", "Copper", "metal", "Candidate symbol only. Availability is unverified and it is not executable."),
     ("BTCUSD", "Bitcoin", "crypto", "Crypto is treated as a continuous market. This row is not broker-verified."),
@@ -52,28 +69,29 @@ def seed(db: Session, demo: bool = True) -> None:
         db.add(AppSetting(key="risk", value=default_risk()))
     if db.get(AppSetting, "kill_switch") is None:
         db.add(AppSetting(key="kill_switch", value={"enabled": False}))
-    if db.get(Instrument, "XAUUSD") is None:
-        for symbol, name, asset, note in CANDIDATES:
-            assumption = ASSUMPTIONS.get(symbol, {})
-            simulated = symbol in ASSUMPTIONS
-            db.add(
-                Instrument(
-                    id=symbol,
-                    display_name=name,
-                    asset_class=asset,
-                    broker_symbol=None,
-                    data_source="simulated_fixture" if simulated else "unavailable",
-                    data_status="simulated" if simulated else "unavailable",
-                    execution_provider=None,
-                    executable=False,
-                    availability="unverified",
-                    specs_status="research_assumption" if assumption else "unverified",
-                    trading_hours_note=note,
-                    spread_note="No live spread. A research spread can be entered for a backtest.",
-                    notes=note + " Research contract numbers are assumptions, not account specifications.",
-                    **assumption,
-                )
+    for symbol, name, asset, note in CANDIDATES:
+        if db.get(Instrument, symbol) is not None:
+            continue
+        assumption = ASSUMPTIONS.get(symbol, {})
+        simulated = symbol in ASSUMPTIONS
+        db.add(
+            Instrument(
+                id=symbol,
+                display_name=name,
+                asset_class=asset,
+                broker_symbol=None,
+                data_source="simulated_fixture" if simulated else "unavailable",
+                data_status="simulated" if simulated else "unavailable",
+                execution_provider=None,
+                executable=False,
+                availability="unverified",
+                specs_status="research_assumption" if assumption else "unverified",
+                trading_hours_note=note,
+                spread_note="No live spread. A research spread can be entered for a backtest.",
+                notes=note + " Research contract numbers are assumptions, not account specifications.",
+                **assumption,
             )
+        )
     if demo:
         db.execute(delete(CandleRow).where(CandleRow.source == "simulated_fixture"))
         _insert(db, "XAUUSD", "M15", structural_bullish_candles(2550))

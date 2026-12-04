@@ -1,13 +1,30 @@
 const FEEDS = {
-  XAUUSD: { vendor: "GC=F", note: "COMEX gold futures via Yahoo Finance. Not an Exness spot quote." },
+  XAUUSD247: { vendor: "PAXG-USD", note: "24/7 gold. Pax Gold on Yahoo Finance, which keeps printing through the weekend. This is not the broker's XAUUSD247 quote." },
+  XAUUSD: { vendor: "GC=F", note: "COMEX gold futures via Yahoo Finance. The session closes over the weekend. Not an Exness spot quote." },
   XAGUSD: { vendor: "SI=F", note: "COMEX silver futures via Yahoo Finance. Not an Exness spot quote." },
   XCUUSD: { vendor: "HG=F", note: "COMEX copper futures via Yahoo Finance. Not an Exness spot quote." },
   EURUSD: { vendor: "EURUSD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
   GBPUSD: { vendor: "GBPUSD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
   USDJPY: { vendor: "USDJPY=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
+  AUDUSD: { vendor: "AUDUSD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
+  NZDUSD: { vendor: "NZDUSD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
+  USDCAD: { vendor: "USDCAD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
+  USDCHF: { vendor: "USDCHF=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
+  EURGBP: { vendor: "EURGBP=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
+  EURJPY: { vendor: "EURJPY=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
+  GBPJPY: { vendor: "GBPJPY=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
+  AUDJPY: { vendor: "AUDJPY=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
   BTCUSD: { vendor: "BTC-USD", note: "Yahoo Finance BTC-USD. Not an Exness crypto CFD." },
+  ETHUSD: { vendor: "ETH-USD", note: "Yahoo Finance ETH-USD. Not an Exness crypto CFD." },
+  SOLUSD: { vendor: "SOL-USD", note: "Yahoo Finance SOL-USD. Not an Exness crypto CFD." },
+  XRPUSD: { vendor: "XRP-USD", note: "Yahoo Finance XRP-USD. Not an Exness crypto CFD." },
   USOIL: { vendor: "CL=F", note: "NYMEX crude futures via Yahoo Finance. Not an Exness USOIL quote." },
+  UKOIL: { vendor: "BZ=F", note: "Brent crude futures via Yahoo Finance. Not an Exness UKOIL quote." },
   US500: { vendor: "^GSPC", note: "S&P 500 index via Yahoo Finance. Not an Exness US500 CFD." },
+  US100: { vendor: "^NDX", note: "Nasdaq 100 index via Yahoo Finance. Not an Exness US100 CFD." },
+  US30: { vendor: "^DJI", note: "Dow Jones index via Yahoo Finance. Not an Exness US30 CFD." },
+  DE40: { vendor: "^GDAXI", note: "DAX index via Yahoo Finance. Not an Exness DE40 CFD." },
+  UK100: { vendor: "^FTSE", note: "FTSE 100 index via Yahoo Finance. Not an Exness UK100 CFD." },
 };
 
 const HEADERS = { "cache-control": "no-store" };
@@ -18,11 +35,12 @@ export async function handle(request) {
   const api = parts[0] === "api" ? parts.slice(1) : parts;
   try {
     if (api[0] === "health") return json({ status: "ok", service: "liquiditypro", automated_execution: false, orders_sent: false });
-    if (api[0] === "dashboard") return json(await dashboard());
-    if (api[0] === "alerts") return json(await alerts());
-    if (api[0] === "observer" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15"));
-    if (api[0] === "observer") return json(await board());
-    if (api[0] === "charts" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15"));
+    const trail = url.searchParams.get("trail") !== "0";
+    if (api[0] === "dashboard") return json(await dashboard(trail));
+    if (api[0] === "alerts") return json(await alerts(trail));
+    if (api[0] === "observer" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail));
+    if (api[0] === "observer") return json(await board(trail));
+    if (api[0] === "charts" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail));
     if (api[0] === "scanner") return json(await scanner());
     if (request.method === "POST" && api[0] === "backtests") {
       const body = await request.json().catch(() => ({}));
@@ -38,12 +56,15 @@ function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...HEADERS } });
 }
 
-async function board() {
-  const rows = [];
-  for (const id of Object.keys(FEEDS)) {
-    rows.push(await rowFor(id));
-  }
-  rows.sort((a, b) => rank(b) - rank(a) || a.instrument_id.localeCompare(b.instrument_id));
+function isWeekend() {
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short" }).format(new Date());
+  return day === "Sat" || day === "Sun";
+}
+
+async function board(trail = true) {
+  const ids = Object.keys(FEEDS);
+  const rows = await mapPool(ids, 6, (id) => rowFor(id, trail));
+  rows.sort((a, b) => rank(b) - rank(a) || weekendBias(b) - weekendBias(a) || a.instrument_id.localeCompare(b.instrument_id));
   const ready = rows.filter((row) => (row.action === "BUY" || row.action === "SELL") && row.fresh);
   const follow = ready[0] ? { ...ready[0], headline: `Follow ${ready[0].action} ${ready[0].instrument_id}` } : null;
   const marked = rows.filter((row) => row.entry != null && row.stop != null);
@@ -52,7 +73,9 @@ async function board() {
     manual: true,
     orders_sent: false,
     title: "Live observer",
-    instruction: "You place every trade. This observer watches the public prices, draws the plan, and never sends an order.",
+    instruction: "You place every trade. XAUUSD247 is the weekend gold price. A ready buy or sell is the one to place. Nothing is sent to a broker.",
+    weekend: isWeekend(),
+    trail,
     qualified: ready.length,
     follow,
     drawn,
@@ -62,8 +85,8 @@ async function board() {
   };
 }
 
-async function dashboard() {
-  const view = await board();
+async function dashboard(trail = true) {
+  const view = await board(trail);
   return {
     broker: { connected: false, provider: "exness", reason: "The published observer does not send broker orders." },
     data_feed: { status: "live", source: "yahoo_finance", live: true, broker: "not_exness", note: "Public prices from Yahoo Finance. Not an Exness quote." },
@@ -81,10 +104,10 @@ async function dashboard() {
   };
 }
 
-async function alerts() {
-  const view = await board();
+async function alerts(trail = true) {
+  const view = await board(trail);
   const notices = view.rows
-    .filter((row) => row.entry != null && row.stop != null)
+    .filter((row) => (row.action === "BUY" || row.action === "SELL") && row.fresh)
     .map((row) => ({
       id: `${row.instrument_id}:${row.action}:${row.setup_time || row.candle_time}`,
       type: `signal_${String(row.action).toLowerCase()}`,
@@ -106,12 +129,12 @@ async function alerts() {
   return { alerts: notices };
 }
 
-async function chart(id, timeframe) {
+async function chart(id, timeframe, trail = true) {
   if (!Object.hasOwn(FEEDS, id)) {
     return { detail: "That symbol is not on the live observer.", manual: true, orders_sent: false };
   }
   const loaded = await load(id);
-  const decision = plan(loaded.bars);
+  const decision = trailPlan(plan(loaded.bars), loaded.bars, trail);
   const shown = loaded.bars.slice(-96);
   const quote = {
     instrument_id: id,
@@ -141,14 +164,15 @@ async function chart(id, timeframe) {
   };
 }
 
-async function rowFor(id) {
+async function rowFor(id, trail = true) {
   const loaded = await load(id);
-  const decision = plan(loaded.bars);
+  const decision = trailPlan(plan(loaded.bars), loaded.bars, trail);
   const fresh = loaded.status === "live" || loaded.status === "delayed";
+  const action = fresh || decision.action === "NO_TRADE" || decision.action === "WAITING_FOR_CONFIRMATION" ? decision.action : "WAITING_FOR_CONFIRMATION";
   return {
     instrument_id: id,
     display_name: id,
-    action: decision.action,
+    action,
     entry: decision.entry,
     stop: decision.stop,
     tp1: decision.tp1,
@@ -172,7 +196,8 @@ async function rowFor(id) {
     note: FEEDS[id].note,
     fresh,
     plan: fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`,
-    record: trackRecord(loaded.bars),
+    record: trackRecord(loaded.bars, trail),
+    trail: decision.trail || null,
     orders_sent: false,
   };
 }
@@ -294,11 +319,13 @@ function plan(bars) {
   const risk = Math.abs(entry - stop);
   const targets = opposing(pools, setup.direction, entry, risk);
   const recent = closed.length - 1 - setup.index <= 8;
-  const action = recent ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
-  const name = setup.direction === "bullish" ? "Bullish" : "Bearish";
-  const text = action === "WAITING_FOR_CONFIRMATION"
-    ? `${name} plan is forming. Entry, SL, and targets are drawn. Wait for a buy or sell before you enter.`
-    : "The sweep is no longer fresh. No trade.";
+  const side = setup.direction === "bullish" ? "BUY" : "SELL";
+  const action = recent && targets[0] != null ? side : recent ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
+  const text = action === "BUY" || action === "SELL"
+    ? `${action} is ready to place. Entry, SL, and the targets are on the chart. You place the order. Nothing is sent.`
+    : action === "WAITING_FOR_CONFIRMATION"
+      ? "The sweep is fresh, but a target is not confirmed yet."
+      : "The sweep is no longer fresh. No trade.";
   return {
     action,
     instrument_id: null,
@@ -324,7 +351,7 @@ function plan(bars) {
       sweep_extreme: setup.extreme,
       reclaim: setup.pool,
       projected: true,
-      status: action === "WAITING_FOR_CONFIRMATION" ? "conditional" : "no_trade",
+      status: action === "BUY" || action === "SELL" ? "ready" : action === "WAITING_FOR_CONFIRMATION" ? "conditional" : "no_trade",
       evidence: "calculated",
     },
     markers: [{ time: setup.time, kind: "SWEEP", direction: setup.direction }],
@@ -337,26 +364,93 @@ function plan(bars) {
   };
 }
 
-function touch(open, bar) {
+function progress(open, bar, trail) {
   const long = open.direction === "bullish";
   const stopHit = long ? bar.low <= open.stop : bar.high >= open.stop;
-  if (stopHit) return "sl";
   const reached = (price) => price != null && isFinite(price) && (long ? bar.high >= price : bar.low <= price);
-  if (reached(open.tp3)) return "tp3";
-  if (reached(open.tp2)) return "tp2";
-  if (reached(open.tp1)) return "tp1";
-  return null;
+  if (stopHit) return { done: "sl" };
+  if (reached(open.tp3)) return { done: "tp3" };
+  if (trail && reached(open.tp2) && open.tp3 != null && open.stop !== open.tp1) {
+    open.stop = open.tp1;
+    return { done: null, trail: "TP2 is hit. Stop moved to TP1 so the trade can aim at TP3." };
+  }
+  if (trail && reached(open.tp1) && open.tp2 != null && open.stop !== open.entry && open.stop !== open.tp1) {
+    open.stop = open.entry;
+    return { done: null, trail: "TP1 is hit. Stop moved to entry so the trade can aim at TP2 and TP3." };
+  }
+  if (!trail && reached(open.tp2)) return { done: "tp2" };
+  if (!trail && reached(open.tp1)) return { done: "tp1" };
+  if (trail && reached(open.tp1) && open.tp2 == null) return { done: "tp1" };
+  return { done: null };
 }
 
-function collectTrades(bars) {
+function trailPlan(decision, bars, trail) {
+  if (!trail || decision.entry == null || decision.stop == null || !decision.setup_time) return decision;
+  const open = {
+    direction: decision.stop < decision.entry ? "bullish" : "bearish",
+    entry: decision.entry,
+    stop: decision.stop,
+    tp1: decision.tp1,
+    tp2: decision.tp2,
+    tp3: decision.tp3,
+  };
+  const original = decision.stop;
+  let note = null;
+  const start = bars.findIndex((bar) => bar.time === decision.setup_time);
+  for (let index = Math.max(start, 0) + 1; index < bars.length; index += 1) {
+    const step = progress(open, bars[index], true);
+    if (step.trail) note = step.trail;
+    if (step.done) {
+      const finished = step.done === "sl" ? "This plan already hit its stop." : `This plan already reached ${step.done.toUpperCase()}.`;
+      return {
+        ...decision,
+        action: "NO_TRADE",
+        plan: finished,
+        trail: note || finished,
+        stop: open.stop,
+        levels: { ...decision.levels, stop: open.stop, original_stop: original },
+      };
+    }
+  }
+  if (open.stop === original) return decision;
+  return {
+    ...decision,
+    stop: open.stop,
+    trail: note,
+    levels: { ...decision.levels, stop: open.stop, original_stop: original },
+  };
+}
+
+function weekendBias(row) {
+  if (!isWeekend()) return 0;
+  if (row.instrument_id === "XAUUSD247" && row.fresh) return 2;
+  if (row.instrument_id === "XAUUSD" && !row.fresh) return -1;
+  return 0;
+}
+
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length);
+  let cursor = 0;
+  async function worker() {
+    while (cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      out[index] = await fn(items[index]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
+  return out;
+}
+
+function collectTrades(bars, trail = true) {
   const trades = [];
   let open = null;
   for (let index = 20; index < bars.length; index += 1) {
     const bar = bars[index];
     if (open) {
-      const outcome = touch(open, bar);
-      if (outcome) {
-        trades.push({ ...open, status: outcome });
+      const step = progress(open, bar, trail);
+      if (step.done) {
+        trades.push({ ...open, status: step.done });
         open = null;
       }
     }
@@ -377,8 +471,8 @@ function collectTrades(bars) {
   return { trades, open };
 }
 
-function trackRecord(bars) {
-  const resolved = collectTrades(bars);
+function trackRecord(bars, trail = true) {
+  const resolved = collectTrades(bars, trail);
   const record = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: resolved.open ? 1 : 0 };
   for (const trade of resolved.trades) {
     if (trade.status === "sl") record.sl += 1;
@@ -407,7 +501,7 @@ async function runBacktest(body) {
   const spread = Number(body.spread);
   const slippage = Number(body.slippage);
   const cost = (Number.isFinite(spread) ? Math.abs(spread) : 0) + (Number.isFinite(slippage) ? Math.abs(slippage) : 0);
-  const resolved = collectTrades(bars);
+  const resolved = collectTrades(bars, body.trail !== false && body.trail !== 0 && body.trail !== "0");
   const trades = resolved.trades.map((trade) => {
     const long = trade.direction === "bullish";
     const exit = trade.status === "sl" ? trade.stop : trade[trade.status];

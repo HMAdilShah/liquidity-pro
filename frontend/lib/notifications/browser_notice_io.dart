@@ -6,4 +6,6 @@ String alertPermission() => 'unsupported';
 
 void pingAlertWorker() {}
 
+void playReadySound() {}
+
 void showSignalNotice(String title, String body) {}

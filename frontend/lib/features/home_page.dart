@@ -26,6 +26,9 @@ class _HomePageState extends State<HomePage> {
   String _alertPermission = 'default';
   bool _loading = true;
   bool _testing = false;
+  bool _trail = true;
+  bool _heardReady = false;
+  final Set<String> _heard = {};
   Timer? _refresh;
 
   @override
@@ -45,8 +48,10 @@ class _HomePageState extends State<HomePage> {
   Future<void> _load() async {
     pingAlertWorker();
     try {
-      final board = await widget.api.getJson('/api/observer');
+      final trail = _trail ? '1' : '0';
+      final board = await widget.api.getJson('/api/observer?trail=$trail');
       final rows = _rows(board);
+      _noticeReady(rows);
       final follow = board['follow'];
       final drawn = board['drawn'];
       final preferred = _selected ??
@@ -55,7 +60,7 @@ class _HomePageState extends State<HomePage> {
           (rows.isEmpty ? null : rows.first['instrument_id']?.toString());
       Map<String, dynamic>? chart;
       if (preferred != null) {
-        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=M15');
+        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=M15&trail=$trail');
       }
       if (!mounted) return;
       setState(() {
@@ -97,6 +102,7 @@ class _HomePageState extends State<HomePage> {
         'timeframe': 'M15',
         'spread': 0,
         'slippage': 0,
+        'trail': _trail,
       });
       if (!mounted) return;
       setState(() => _backtest = result);
@@ -112,6 +118,21 @@ class _HomePageState extends State<HomePage> {
     final permission = await enableBackgroundAlerts();
     if (!mounted) return;
     setState(() => _alertPermission = permission);
+  }
+
+  void _noticeReady(List<Map<String, dynamic>> rows) {
+    var freshReady = false;
+    for (final row in rows) {
+      final action = row['action']?.toString();
+      if (action != 'BUY' && action != 'SELL') continue;
+      if (row['fresh'] != true) continue;
+      final id = '${row['instrument_id']}:$action:${row['setup_time']}';
+      if (_heard.contains(id)) continue;
+      _heard.add(id);
+      freshReady = true;
+    }
+    if (_heardReady && freshReady) playReadySound();
+    _heardReady = true;
   }
 
   List<Map<String, dynamic>> _rows(Map<String, dynamic>? board) {
@@ -147,10 +168,13 @@ class _HomePageState extends State<HomePage> {
         final wide = constraints.maxWidth >= 980;
         final follow = shown == null ? const <Widget>[] : _follow(shown, (_board?['record'] as Map?)?.cast<String, dynamic>());
         final chart = _chartPanel();
-        final tools = _tools(shown, rows);
+        final tools = _tools(shown);
+        final pairs = _pairGrid(rows, wide);
         if (!wide) {
           return ListView(
             children: [
+              pairs,
+              const SizedBox(height: 12),
               ...follow,
               chart,
               const SizedBox(height: 12),
@@ -165,6 +189,8 @@ class _HomePageState extends State<HomePage> {
               flex: 5,
               child: ListView(
                 children: [
+                  pairs,
+                  const SizedBox(height: 12),
                   ...follow,
                   chart,
                 ],
@@ -189,7 +215,7 @@ class _HomePageState extends State<HomePage> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
-            ready ? 'Follow ${actionLabel(action)} ${shown['instrument_id']}' : '${shown['instrument_id']} plan',
+            ready ? 'Ready to place ${actionLabel(action)} ${shown['instrument_id']}' : '${shown['instrument_id']} plan',
             style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
           ),
           StatusPill(label: actionLabel(action), tone: actionTone(action)),
@@ -287,29 +313,81 @@ class _HomePageState extends State<HomePage> {
       height: 520,
       child: Panel(
         padding: EdgeInsets.zero,
-        child: StrategyChart(key: ValueKey(_selected), payload: chart),
+        child: StrategyChart(key: ValueKey('$_selected-$_trail'), payload: chart),
       ),
     );
   }
 
-  Widget _tools(Map<String, dynamic>? shown, List<Map<String, dynamic>> rows) {
-    final metrics = (_backtest?['metrics'] as Map?)?.cast<String, dynamic>() ?? const {};
+  Widget _pairGrid(List<Map<String, dynamic>> rows, bool wide) {
+    final ready = rows.where((row) => row['action'] == 'BUY' || row['action'] == 'SELL').length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Symbols', style: TextStyle(fontWeight: FontWeight.w700)),
+        Text('$ready ready to place · ${rows.length} pairs', style: const TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 4),
+        Text(
+          _board?['weekend'] == true
+              ? 'Weekend session. XAUUSD247 is the gold price that keeps printing. COMEX gold may be closed.'
+              : 'XAUUSD247 stays on the board for the weekend. A buy or sell plays a sound.',
+          style: const TextStyle(color: Color(0xFF8B98A5)),
+        ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: [
             for (final row in rows)
-              ChoiceChip(
-                label: Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}'),
-                selected: row['instrument_id']?.toString() == _selected,
-                onSelected: (_) => _choose(row['instrument_id'].toString()),
+              SizedBox(
+                width: wide ? 168 : 148,
+                child: InkWell(
+                  onTap: () => _choose(row['instrument_id'].toString()),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: row['instrument_id']?.toString() == _selected ? const Color(0xFF24303A) : const Color(0xFF141A21),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: row['action'] == 'BUY' ? const Color(0xFF3DD68C) : row['action'] == 'SELL' ? const Color(0xFFFF5D73) : const Color(0xFF24303A)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                        Text('SL ${percentFrom(row['stop'], row['entry'])}  TP1 ${percentFrom(row['tp1'], row['entry'])}', style: const TextStyle(fontSize: 11, color: Color(0xFF8B98A5))),
+                      ],
+                    ),
+                  ),
+                ),
               ),
           ],
+        ),
+      ],
+    );
+  }
+
+  Widget _tools(Map<String, dynamic>? shown) {
+    final metrics = (_backtest?['metrics'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Move the stop after TP1', style: TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              const Text('Once TP1 is hit, the stop moves to entry. Once TP2 is hit, the stop moves to TP1, so the trade can still reach TP3.'),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Trail the stop'),
+                value: _trail,
+                onChanged: (value) {
+                  setState(() => _trail = value);
+                  _load();
+                },
+              ),
+              if (shown?['trail'] != null) Text(shown!['trail'].toString()),
+            ],
+          ),
         ),
         const SizedBox(height: 16),
         Panel(
@@ -318,7 +396,9 @@ class _HomePageState extends State<HomePage> {
             children: [
               Text('Backtest ${_selected ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
-              const Text('Runs the same sweep plan on the stored 15-minute prices. If a candle touches the stop and a target, the stop is filled.'),
+              Text(_trail
+                  ? 'The stop moves after TP1, then again after TP2. If one candle touches the stop and a target, it counts as a stop.'
+                  : 'The first target closes the trade. If one candle touches the stop and a target, it counts as a stop.'),
               const SizedBox(height: 10),
               FilledButton(
                 onPressed: _testing || _selected == null ? null : _backtestSelected,
@@ -351,8 +431,8 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 6),
               Text(
                 _alertPermission == 'granted'
-                    ? 'Alerts stay on after you close this tab. Each one names the time, the stop percent, and the target percents.'
-                    : 'Allow alerts once. After that, a new signal is delivered even when this tab is closed.',
+                    ? 'A ready buy or sell plays a sound and stays on after you close this tab.'
+                    : 'Allow alerts once. A ready buy or sell then plays a sound, including after this tab is closed.',
               ),
               const SizedBox(height: 10),
               if (_alertPermission != 'granted')
