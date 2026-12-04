@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api_client.dart';
+import '../core/open_link.dart';
 import '../features/home_page.dart';
 import '../notifications/browser_notice.dart';
 
@@ -149,6 +151,7 @@ class _HomeShellState extends State<HomeShell> {
             ],
           ),
           _soundPicker(),
+          if (kIsWeb) _androidDownload(),
         ],
       ),
       );
@@ -169,7 +172,18 @@ class _HomeShellState extends State<HomeShell> {
           const SizedBox(height: 8),
           for (final desk in _desks) _deskSwitch(desk.$1, desk.$2),
           _soundPicker(),
+          if (kIsWeb) _androidDownload(),
         ],
+      ),
+    );
+  }
+
+  Widget _androidDownload() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: OutlinedButton(
+        onPressed: () => openLink('${Uri.base.origin}/liquidity-pro.apk'),
+        child: const Text('Download Android app'),
       ),
     );
   }

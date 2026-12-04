@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'shell/home_shell.dart';
+import 'shell/phone_desk.dart';
 
 String resolveApiBase(SharedPreferences preferences) {
   if (kIsWeb) {
@@ -53,10 +54,12 @@ class _LiquidityAppState extends State<LiquidityApp> {
         navigationRailTheme: const NavigationRailThemeData(backgroundColor: Color(0xFF0E1318)),
         dividerColor: const Color(0xFF24303A),
       ),
-      home: HomeShell(
-        baseUrl: _baseUrl,
-        onBaseUrl: (value) => setState(() => _baseUrl = value),
-      ),
+      home: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+          ? const PhoneDesk()
+          : HomeShell(
+              baseUrl: _baseUrl,
+              onBaseUrl: (value) => setState(() => _baseUrl = value),
+            ),
     );
   }
 }

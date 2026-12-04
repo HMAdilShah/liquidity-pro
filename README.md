@@ -48,16 +48,19 @@ flutter run -d web-server --web-hostname 0.0.0.0 --web-port 8742 --dart-define=A
 
 Open the printed web address. The chart page loads XAUUSD from the backend.
 
-## Run Android
+## Android app
 
-Build or run against the computer's LAN address, not `localhost`:
+The release APK opens the same desk as the website, so prices, alerts, and charts stay the ones you already use. On a phone, sign in once when the desk asks. Settings on the website has **Download Android app**. The file is `site/liquidity-pro.apk`.
+
+To build it yourself:
 
 ```bash
 cd frontend
-flutter run --dart-define=API_BASE=http://192.168.1.20:8741
+flutter pub get
+flutter build apk --release
 ```
 
-Replace the address with the machine running the backend. The same value can be saved in Settings inside the app.
+The APK is written to `frontend/build/app/outputs/flutter-apk/app-release.apk`. Android needs the SDK and accepted licenses. Install the file on the phone and allow installs from this source.
 
 ## Exness
 
