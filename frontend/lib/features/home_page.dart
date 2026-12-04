@@ -37,14 +37,17 @@ class _HomePageState extends State<HomePage> {
   final Set<String> _dismissed = {};
   List<Map<String, dynamic>> _sticky = const [];
   Map<String, String> _todoStatus = {};
+  DateTime? _clearedAt;
+  final Set<String> _clearedIds = {};
   Timer? _refresh;
 
   @override
   void initState() {
     super.initState();
     _alertPermission = alertPermission();
-    _loadTodo();
-    _load();
+    _loadTodo().then((_) {
+      if (mounted) _load();
+    });
     _refresh = Timer.periodic(const Duration(seconds: 20), (_) => _load());
   }
 
@@ -148,7 +151,7 @@ class _HomePageState extends State<HomePage> {
     setState(() => _alertPermission = permission);
   }
 
-  String _tradeId(Map<String, dynamic> row) => '${widget.style}:${row['instrument_id']}:${row['setup_time'] ?? row['entry']}';
+  String _tradeId(Map<String, dynamic> row) => '${row['style'] ?? widget.style}:${row['instrument_id']}:${row['setup_time'] ?? row['entry']}';
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
     var play = false;
@@ -170,17 +173,27 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _loadTodo() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('trade-todo');
-    if (!mounted || raw == null || raw.isEmpty) {
-      _prefsHold = prefs;
-      return;
-    }
-    final decoded = jsonDecode(raw);
-    if (decoded is Map) {
-      _todoStatus = decoded.map((key, value) => MapEntry(key.toString(), value.toString()));
-      setState(() {});
-    }
     _prefsHold = prefs;
+    if (!mounted) return;
+    final raw = prefs.getString('trade-todo');
+    if (raw != null && raw.isNotEmpty) {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        _todoStatus = decoded.map((key, value) => MapEntry(key.toString(), value.toString()));
+      }
+    }
+    final cleared = prefs.getString('list-cleared-at');
+    if (cleared != null && cleared.isNotEmpty) {
+      _clearedAt = DateTime.tryParse(cleared);
+    }
+    final clearedIds = prefs.getString('list-cleared-ids');
+    if (clearedIds != null && clearedIds.isNotEmpty) {
+      final decoded = jsonDecode(clearedIds);
+      if (decoded is List) {
+        _clearedIds.addAll(decoded.map((item) => item.toString()));
+      }
+    }
+    setState(() {});
   }
 
   bool _orderStillValid(Map<String, dynamic> row) {
@@ -195,9 +208,40 @@ class _HomePageState extends State<HomePage> {
   bool _showInList(Map<String, dynamic> row) {
     if (row['manage_stage'] == 'closed') return false;
     if (row['entry'] == null || row['stop'] == null) return false;
+    if (!_keptAfterClear(row)) return false;
     final status = _todoStatus[_tradeId(row)] ?? 'open';
     if (status != 'open') return _needsUpdate(row);
     return _orderStillValid(row);
+  }
+
+  bool _keptAfterClear(Map<String, dynamic> row) {
+    if (_needsUpdate(row)) return true;
+    return !_clearedIds.contains(_tradeId(row));
+  }
+
+  Future<void> _clearFromNow() async {
+    final now = DateTime.now().toUtc();
+    final ids = _orders.map(_tradeId).toSet();
+    setState(() {
+      _clearedAt = now;
+      _clearedIds.addAll(ids);
+      _dismissed.addAll(ids);
+      _sticky = _sticky.where((row) => !_clearedIds.contains(_tradeId(row))).toList();
+    });
+    final prefs = _prefsHold ?? await SharedPreferences.getInstance();
+    _prefsHold = prefs;
+    await prefs.setString('list-cleared-at', now.toIso8601String());
+    await prefs.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+  }
+
+  String _pktLabel(DateTime time) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final pkt = time.toUtc().add(const Duration(hours: 5));
+    final hour24 = pkt.hour;
+    final period = hour24 >= 12 ? 'PM' : 'AM';
+    final hour = hour24 % 12 == 0 ? 12 : hour24 % 12;
+    final minute = pkt.minute.toString().padLeft(2, '0');
+    return '${pkt.day} ${months[pkt.month - 1]}, $hour:$minute $period PKT';
   }
 
   bool _needsUpdate(Map<String, dynamic> row) {
@@ -482,14 +526,28 @@ class _HomePageState extends State<HomePage> {
       final winB = b['win_rate'] is num ? b['win_rate'] as num : -1;
       return winB.compareTo(winA);
     });
+    final since = _clearedAt == null ? null : _pktLabel(_clearedAt!);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            onPressed: _orders.isEmpty && _clearedAt != null ? null : _clearFromNow,
+            child: const Text('Clear'),
+          ),
+        ),
+        const SizedBox(height: 8),
         const Text('Place from here', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
-        const Text('Highest win rate first. A trade leaves once its time is out, and comes back here only when the stop should move.'),
+        Text(since == null
+            ? 'Highest win rate first. Clear keeps only trades that appear after you press it.'
+            : 'Showing trades since $since. Highest win rate first.'),
         const SizedBox(height: 8),
-        if (available.isEmpty) const Panel(child: Text('No order is still inside its time. A placed order returns here when break even or the next stop is ready.')),
+        if (available.isEmpty)
+          Panel(child: Text(since == null
+              ? 'No order is still inside its time. A placed order returns here when break even or the next stop is ready.'
+              : 'No new trade since $since. A placed order still returns here when the stop should move.')),
         for (final row in available) _todoCard(row),
       ],
     );
