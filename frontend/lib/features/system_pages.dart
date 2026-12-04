@@ -280,7 +280,7 @@ class AlertsPage extends StatelessWidget {
             for (final raw in alerts)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Panel(child: Text('${(raw as Map)['type']}: ${raw['message']}')),
+                child: Panel(child: Text('${(raw as Map)['type']}: ${raw['message']}${raw['data_status'] == null ? '' : ' (${raw['data_status']})'}')),
               ),
           ],
         );
@@ -416,7 +416,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         const SizedBox(height: 12),
         const Panel(
-          child: Text('Flutter Web on this computer can use http://127.0.0.1:8741. An Android device on the same network must use the computer\'s LAN address, for example http://192.168.1.20:8741. localhost on the phone points at the phone.'),
+          child: Text('This web page calls the same address it was opened from. The backend URL below is for the Android app: use the computer\'s LAN address, for example http://192.168.1.20:8741. localhost on the phone points at the phone.'),
         ),
         const SizedBox(height: 12),
         TextField(controller: _controller, decoration: const InputDecoration(labelText: 'Backend URL', border: OutlineInputBorder())),
@@ -467,6 +467,7 @@ class DashboardPage extends StatelessWidget {
                   Text('Qualified setups: ${data['qualified'] ?? 0}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
                   const SizedBox(height: 8),
                   Text(account['reason']?.toString() ?? 'Account snapshot unavailable.'),
+                  Text(feed['note']?.toString() ?? ''),
                   Text(broker['reason']?.toString() ?? ''),
                   const SizedBox(height: 8),
                   Text((data['macro'] as Map?)?['reason']?.toString() ?? ''),

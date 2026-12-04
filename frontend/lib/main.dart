@@ -5,14 +5,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'shell/home_shell.dart';
 
 String resolveApiBase(SharedPreferences preferences) {
-  final saved = preferences.getString('api_base');
-  if (saved != null && saved.isNotEmpty) return saved;
-  const fromEnvironment = String.fromEnvironment('API_BASE', defaultValue: '');
-  if (fromEnvironment.isNotEmpty) return fromEnvironment;
   if (kIsWeb) {
     final origin = Uri.base.origin;
     if (origin.isNotEmpty && origin != 'null') return origin;
   }
+  final saved = preferences.getString('api_base');
+  if (saved != null && saved.isNotEmpty) return saved;
+  const fromEnvironment = String.fromEnvironment('API_BASE', defaultValue: '');
+  if (fromEnvironment.isNotEmpty) return fromEnvironment;
   return 'http://127.0.0.1:8741';
 }
 

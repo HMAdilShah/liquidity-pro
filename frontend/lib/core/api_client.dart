@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 class ApiException implements Exception {
@@ -15,32 +16,49 @@ class LiquidityApi {
 
   final String baseUrl;
 
+  Uri _uri(String path) {
+    if (kIsWeb) {
+      final origin = Uri.base.origin;
+      if (origin.isNotEmpty && origin != 'null') return Uri.parse('$origin$path');
+    }
+    final root = baseUrl.replaceAll(RegExp(r'/+$'), '');
+    return Uri.parse('$root$path');
+  }
+
   Future<Map<String, dynamic>> getJson(String path) async {
-    return _decode(await http.get(Uri.parse('$baseUrl$path')).timeout(const Duration(seconds: 30)));
+    final uri = _uri(path);
+    try {
+      return _decode(await http.get(uri).timeout(const Duration(seconds: 30)));
+    } catch (error) {
+      if (error is ApiException) rethrow;
+      throw ApiException('The workstation could not reach $uri.');
+    }
   }
 
   Future<Map<String, dynamic>> postJson(String path, [Map<String, dynamic>? body]) async {
-    return _decode(
-      await http
-          .post(
-            Uri.parse('$baseUrl$path'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body ?? {}),
-          )
-          .timeout(const Duration(seconds: 60)),
-    );
+    final uri = _uri(path);
+    try {
+      return _decode(
+        await http
+            .post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(body ?? {}))
+            .timeout(const Duration(seconds: 60)),
+      );
+    } catch (error) {
+      if (error is ApiException) rethrow;
+      throw ApiException('The workstation could not reach $uri.');
+    }
   }
 
   Future<Map<String, dynamic>> putJson(String path, Map<String, dynamic> body) async {
-    return _decode(
-      await http
-          .put(
-            Uri.parse('$baseUrl$path'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 30)),
-    );
+    final uri = _uri(path);
+    try {
+      return _decode(
+        await http.put(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(body)).timeout(const Duration(seconds: 30)),
+      );
+    } catch (error) {
+      if (error is ApiException) rethrow;
+      throw ApiException('The workstation could not reach $uri.');
+    }
   }
 
   Map<String, dynamic> _decode(http.Response response) {

@@ -24,7 +24,7 @@ SQLite
 
 ## Data status
 
-Every candle and decision carries a status: `live`, `delayed`, `historical`, `simulated`, `calculated`, `inferred`, or `unavailable`. The seeded XAUUSD, EURUSD, and BTCUSD series are `simulated` and sourced from `simulated_fixture`. Other registry symbols have no candles until a verified feed is connected.
+Every candle and decision carries a status: `live`, `delayed`, `historical`, `simulated`, `calculated`, `inferred`, or `unavailable`. A public Yahoo Finance feed supplies charts and paper prices when Exness is disconnected. Those prices stay labeled with the vendor symbol and are not executable. The seeded simulated series remains the fallback.
 
 ## Research versus production
 

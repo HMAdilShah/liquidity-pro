@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../charts/chart_host.dart';
@@ -16,6 +18,21 @@ class _ChartsPageState extends State<ChartsPage> {
   String _instrument = 'XAUUSD';
   String _timeframe = 'M15';
   late Future<Map<String, dynamic>> _future = _load();
+  Timer? _refresh;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (mounted) setState(() => _future = _load());
+    });
+  }
+
+  @override
+  void dispose() {
+    _refresh?.cancel();
+    super.dispose();
+  }
 
   Future<Map<String, dynamic>> _load() => widget.api.getJson('/api/charts/$_instrument?timeframe=$_timeframe');
 
@@ -45,7 +62,7 @@ class _ChartsPageState extends State<ChartsPage> {
                 _future = _load();
               }),
             ),
-            const Text('Gold overlays use the simulated fixture until Exness candles are connected.'),
+            const Text('The chart uses the newest stored feed. A public price is labeled with its source and is not an Exness quote.'),
           ],
         ),
         const SizedBox(height: 12),

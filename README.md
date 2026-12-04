@@ -16,7 +16,7 @@ The strategy is one shared engine. Live analysis, historical replay, backtests, 
 
 ## What is not live data
 
-Without Exness credentials the app serves a **simulated fixture**. The chart, scanner, replay, backtest, and paper pages label that data `simulated`. It is a deterministic price structure for development, not a gold, FX, or Bitcoin quote.
+Without Exness credentials the workstation still runs. A public Yahoo Finance feed supplies charts and paper prices, labeled with the vendor symbol. Gold is COMEX futures `GC=F`, not an Exness spot quote. If that feed is unreachable, the chart falls back to a labeled simulated fixture. Paper orders are never sent to a broker, and a missing or stale quote is rejected instead of filled with an invented price.
 
 Stocks and other unverified symbols are listed as candidates and are **not executable**. Macro, positioning, and order-book panels stay unavailable rather than showing estimated values.
 

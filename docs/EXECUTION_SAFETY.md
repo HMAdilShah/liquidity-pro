@@ -18,6 +18,6 @@ Before a live order is submitted, the guard rejects it when any of these are tru
 
 The default risk is 0.5 percent per trade and 2 percent daily loss. Updates cannot enable martingale or persist automation. Volume is checked against minimum, maximum, and step. Size calculations round down.
 
-Paper trading is a separate type. Its cycle does not receive a broker client, and each stored paper order records `broker_submitted: false`.
+Paper trading is a separate type. Its cycle does not receive a broker client, and each stored paper order records `broker_submitted: false`. A market paper order uses the latest public quote only when that quote is live or delayed. It does not call Exness.
 
 If a broker call fails after the order is marked submitted, the state becomes `UNKNOWN`. The same request is not sent again. Reconciliation uses operation status: `pending` stays submitted, `rejected` or `failed` is rejected, and `confirmed` becomes filled only when the snapshot shows the position.

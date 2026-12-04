@@ -12,6 +12,11 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'liquidity.db'}")
     monkeypatch.setenv("SEED_DEMO_DATA", "1")
     monkeypatch.setenv("LIQUIDITYPRO_SECRETS_FILE", str(tmp_path / "exness_secrets.json"))
+    monkeypatch.setenv("LIQUIDITYPRO_PUBLIC_FEED", "0")
+    from app.services.live_feed import TAPE
+
+    TAPE.quotes.clear()
+    TAPE.error = None
     get_settings.cache_clear()
     reset_engine()
     from app.main import create_app
@@ -109,6 +114,21 @@ def test_research_override_does_not_change_production_until_approved(client):
     approved = client.post("/api/research/promote", json={"experiment_id": experiment.json()["id"], "approve": True, "notes": "explicit"})
     assert approved.json()["promoted"] is True
     assert client.get("/api/strategy").json()["production"]["min_rr"] == 3
+
+
+def test_paper_market_uses_only_a_fresh_public_price(client):
+    from app.services.live_feed import TAPE
+
+    TAPE.quotes.clear()
+    rejected = client.post("/api/paper/market", json={"instrument_id": "EURUSD", "side": "buy", "volume": 0.1}).json()
+    assert rejected["filled"] is False
+    assert rejected["broker_submitted"] is False
+    TAPE.quotes["EURUSD"] = {"instrument_id": "EURUSD", "price": 1.0817, "status": "live", "source": "yahoo_finance", "vendor_symbol": "EURUSD=X", "note": "Yahoo Finance currency rate."}
+    filled = client.post("/api/paper/market", json={"instrument_id": "EURUSD", "side": "buy", "volume": 0.1}).json()
+    assert filled["filled"] is True
+    assert filled["broker_submitted"] is False
+    assert filled["price"] == 1.0817
+    TAPE.quotes.clear()
 
 
 def test_broker_discovery_reports_missing_credentials(client):

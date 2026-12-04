@@ -1,0 +1,103 @@
+"""Public prices for paper trading when Exness is not connected.
+
+Yahoo Finance is a market-data website, not the broker. Each symbol is named
+in the quote so a futures contract is never presented as an Exness spot price.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+FEEDS = {
+    "XAUUSD": {"vendor_symbol": "GC=F", "note": "COMEX gold futures via Yahoo Finance. Not an Exness XAUUSD spot quote."},
+    "XAGUSD": {"vendor_symbol": "SI=F", "note": "COMEX silver futures via Yahoo Finance. Not an Exness spot quote."},
+    "XCUUSD": {"vendor_symbol": "HG=F", "note": "COMEX copper futures via Yahoo Finance. Not an Exness spot quote."},
+    "EURUSD": {"vendor_symbol": "EURUSD=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "GBPUSD": {"vendor_symbol": "GBPUSD=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "USDJPY": {"vendor_symbol": "USDJPY=X", "note": "Yahoo Finance currency rate. Not an Exness tradable quote."},
+    "BTCUSD": {"vendor_symbol": "BTC-USD", "note": "Yahoo Finance BTC-USD. Not an Exness crypto CFD."},
+    "USOIL": {"vendor_symbol": "CL=F", "note": "NYMEX crude futures via Yahoo Finance. Not an Exness USOIL quote."},
+    "US500": {"vendor_symbol": "^GSPC", "note": "S&P 500 index via Yahoo Finance. Not an Exness US500 CFD."},
+}
+
+SOURCE = "yahoo_finance"
+
+
+def parse_yahoo_chart(payload: dict, *, instrument_id: str, vendor_symbol: str, note: str, now: datetime | None = None) -> dict:
+    result = (payload.get("chart") or {}).get("result") or []
+    if not result:
+        error = ((payload.get("chart") or {}).get("error") or {}).get("description") or "Yahoo Finance returned no candles."
+        return {"instrument_id": instrument_id, "status": "unavailable", "error": error, "bars": [], "source": SOURCE}
+    meta = result[0].get("meta") or {}
+    timestamps = result[0].get("timestamp") or []
+    quote = ((result[0].get("indicators") or {}).get("quote") or [{}])[0]
+    bars = []
+    for index, stamp in enumerate(timestamps):
+        try:
+            open_, high, low, close = quote["open"][index], quote["high"][index], quote["low"][index], quote["close"][index]
+        except (KeyError, IndexError, TypeError):
+            continue
+        if None in (open_, high, low, close):
+            continue
+        bars.append(
+            {
+                "time": datetime.fromtimestamp(int(stamp), tz=timezone.utc),
+                "open": float(open_),
+                "high": float(high),
+                "low": float(low),
+                "close": float(close),
+                "volume": None if quote.get("volume") is None or quote["volume"][index] is None else float(quote["volume"][index]),
+            }
+        )
+    market_time = meta.get("regularMarketTime")
+    observed = None if market_time is None else datetime.fromtimestamp(int(market_time), tz=timezone.utc)
+    clock = now or datetime.now(timezone.utc)
+    age = None if observed is None else (clock - observed).total_seconds()
+    if observed is None or meta.get("regularMarketPrice") is None:
+        status = "unavailable"
+    elif age is not None and age <= 180:
+        status = "live"
+    elif age is not None and age <= 1800:
+        status = "delayed"
+    else:
+        status = "stale"
+    return {
+        "instrument_id": instrument_id,
+        "vendor_symbol": meta.get("symbol") or vendor_symbol,
+        "source": SOURCE,
+        "note": note,
+        "price": None if meta.get("regularMarketPrice") is None else float(meta["regularMarketPrice"]),
+        "observed_at": None if observed is None else observed.isoformat(),
+        "age_seconds": None if age is None else int(age),
+        "status": status,
+        "currency": meta.get("currency"),
+        "exchange": meta.get("exchangeName"),
+        "instrument_type": meta.get("instrumentType"),
+        "bars": bars,
+        "executable": False,
+        "broker_submitted": False,
+    }
+
+
+def aggregate(bars: list[dict], seconds: int) -> list[dict]:
+    buckets: dict[int, dict] = {}
+    for bar in bars:
+        stamp = int(bar["time"].timestamp())
+        key = stamp - (stamp % seconds)
+        current = buckets.get(key)
+        if current is None:
+            buckets[key] = {
+                "time": datetime.fromtimestamp(key, tz=timezone.utc),
+                "open": bar["open"],
+                "high": bar["high"],
+                "low": bar["low"],
+                "close": bar["close"],
+                "volume": bar["volume"],
+            }
+            continue
+        current["high"] = max(current["high"], bar["high"])
+        current["low"] = min(current["low"], bar["low"])
+        current["close"] = bar["close"]
+        if bar["volume"] is not None:
+            current["volume"] = (current["volume"] or 0) + bar["volume"]
+    return [buckets[key] for key in sorted(buckets)]

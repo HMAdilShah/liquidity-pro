@@ -30,6 +30,7 @@ from app.models import (
     StrategyVersion,
 )
 from app.paper.engine import PaperBook
+from app.services.live_feed import TAPE
 from app.strategy.engine.analyze import analyze
 from app.strategy.liquidity.sessions import to_pkt
 from app.strategy.types import Candle, InstrumentProfile, MarketContext, StrategyConfig
@@ -101,9 +102,13 @@ def _candles(db: Session, instrument_id: str, timeframe: str, as_of: datetime | 
     query = select(CandleRow).where(CandleRow.instrument_id == instrument_id, CandleRow.timeframe == timeframe)
     if as_of is not None:
         query = query.where(CandleRow.open_time <= as_of)
-    rows = db.scalars(query.order_by(CandleRow.open_time)).all()
+    rows = list(db.scalars(query.order_by(CandleRow.open_time)).all())
     if not rows:
         return [], "unavailable", "unavailable"
+    observed = [row for row in rows if row.source != "simulated_fixture"]
+    if observed:
+        source_name = observed[-1].source
+        rows = [row for row in observed if row.source == source_name]
     candles = [
         Candle(
             time=row.open_time if row.open_time.tzinfo else row.open_time.replace(tzinfo=timezone.utc),
@@ -298,7 +303,10 @@ def research_sensitivity(db: Session, instrument_id: str, parameter: str, values
     return result
 
 
-def replay(db: Session, instrument_id: str, as_of: datetime, timeframe: str = "M15", version: str | None = None) -> dict:
+def replay(db: Session, instrument_id: str, as_of: datetime | None, timeframe: str = "M15", version: str | None = None) -> dict:
+    if as_of is None:
+        candles, _, _ = _candles(db, instrument_id, timeframe)
+        as_of = datetime.now(timezone.utc) if not candles else candles[-1].time
     decision = evaluate(db, instrument_id, timeframe, as_of=as_of)
     decision["replay"] = {
         "as_of": as_of.isoformat(),
@@ -511,7 +519,13 @@ def dashboard(db: Session, runtime: dict) -> dict:
     }
     return {
         "broker": {"connected": False, "provider": "exness", "reason": "Credentials are not configured." if not runtime.get("exness_configured") else "Not connected in this process."},
-        "data_feed": {"status": "simulated", "source": "simulated_fixture", "live": False},
+        "data_feed": TAPE.summary() if TAPE.quotes else {
+            "status": "simulated",
+            "source": "simulated_fixture",
+            "live": False,
+            "broker": "not_exness",
+            "note": TAPE.error or "A public price feed is used for paper trading when it is reachable. Until then the chart stays on the labeled simulated fixture.",
+        },
         "account": {"balance": None, "equity": None, "reason": "No broker snapshot is available."},
         "open_positions": [],
         "daily_pnl": None,
@@ -539,7 +553,7 @@ def _maybe_alert(db: Session, decision: dict) -> None:
             id=str(uuid.uuid4()),
             alert_type=f"signal_{decision['action'].lower()}",
             instrument_id=decision.get("instrument_id"),
-            message=f"{decision['action']} checklist passed for {decision.get('instrument_id')}. This is not an executed order.",
+            message=f"{decision['action']} checklist passed for {decision.get('instrument_id')} on {decision.get('data_status') or 'unlabeled'} data. This is not an executed order.",
             dedupe_key=key,
             payload={"data_status": decision.get("data_status"), "score": decision.get("score")},
         )

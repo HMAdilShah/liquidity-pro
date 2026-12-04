@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/api_client.dart';
@@ -40,8 +42,47 @@ class PaperPage extends StatefulWidget {
 
 class _PaperPageState extends State<PaperPage> {
   Map<String, dynamic>? _result;
+  Map<String, dynamic>? _quotes;
   String? _error;
   bool _busy = false;
+  Timer? _refresh;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadQuotes();
+    _refresh = Timer.periodic(const Duration(seconds: 20), (_) => _loadQuotes());
+  }
+
+  @override
+  void dispose() {
+    _refresh?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadQuotes() async {
+    try {
+      final quotes = await widget.api.getJson('/api/quotes');
+      if (mounted) setState(() => _quotes = quotes);
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    }
+  }
+
+  Future<void> _market(String instrument, String side) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await widget.api.postJson('/api/paper/market', {'instrument_id': instrument, 'side': side, 'volume': 0.01});
+      setState(() => _result = result);
+    } on ApiException catch (error) {
+      setState(() => _error = error.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   Future<void> _run() async {
     setState(() {
@@ -63,9 +104,36 @@ class _PaperPageState extends State<PaperPage> {
     final trades = (_result?['trades'] as List?) ?? const [];
     return ListView(
       children: [
-        const Panel(child: Text('Paper trading replays stored prices through the shared strategy and records simulated fills. It does not call the broker, and it does not need Exness credentials.')),
+        const Panel(child: Text('Paper orders use the public price feed and are never sent to Exness. If that feed is quiet, the historical cycle below still runs on stored candles. No price is invented.')),
         const SizedBox(height: 12),
-        FilledButton(onPressed: _busy ? null : _run, child: Text(_busy ? 'Running' : 'Run XAUUSD paper cycle')),
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(_quotes == null ? 'Waiting for prices' : 'Prices ${_quotes!['status']} from ${_quotes!['source']}'),
+              const SizedBox(height: 8),
+              Text((_quotes?['note'] ?? '').toString()),
+              const SizedBox(height: 8),
+              for (final raw in ((_quotes?['quotes'] as List?) ?? const []))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text('${(raw as Map)['instrument_id']}  ${pretty(raw['price'])}  ${raw['vendor_symbol']}  ${raw['status']}'),
+                ),
+              Wrap(
+                spacing: 8,
+                children: [
+                  FilledButton(onPressed: _busy ? null : () => _market('XAUUSD', 'buy'), child: const Text('Paper buy gold')),
+                  OutlinedButton(onPressed: _busy ? null : () => _market('XAUUSD', 'sell'), child: const Text('Paper sell gold')),
+                  OutlinedButton(onPressed: _busy ? null : () => _market('EURUSD', 'buy'), child: const Text('Paper buy EURUSD')),
+                  OutlinedButton(onPressed: _busy ? null : () => _market('BTCUSD', 'buy'), child: const Text('Paper buy BTC')),
+                  TextButton(onPressed: _loadQuotes, child: const Text('Refresh prices')),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        FilledButton(onPressed: _busy ? null : _run, child: Text(_busy ? 'Running' : 'Run stored-candle paper cycle')),
         if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!)),
         const SizedBox(height: 12),
         if (_result != null)
@@ -73,10 +141,19 @@ class _PaperPageState extends State<PaperPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                StatusPill(label: 'SIMULATED', tone: 'sim'),
+                StatusPill(
+                  label: (_result!['status'] ?? 'SIMULATED').toString(),
+                  tone: _result!['status'] == 'FILLED'
+                      ? 'ok'
+                      : _result!['status'] == 'REJECTED'
+                          ? 'bad'
+                          : 'sim',
+                ),
                 const SizedBox(height: 8),
                 Text('Broker submitted: ${_result!['broker_submitted']}'),
-                Text('Trades: ${trades.length}'),
+                if (_result!['price'] != null) Text('Paper price ${pretty(_result!['price'])} ${_result!['vendor_symbol'] ?? ''}'),
+                if (_result!['note'] != null) Text(_result!['note'].toString()),
+                if (_result!.containsKey('trades')) Text('Trades: ${trades.length}'),
                 for (final raw in trades.take(5))
                   Text('${(raw as Map)['direction']} entry ${pretty(raw['strategy_entry'])} status ${raw['status']}'),
               ],
@@ -156,13 +233,16 @@ class ReplayPage extends StatefulWidget {
 }
 
 class _ReplayPageState extends State<ReplayPage> {
-  final _controller = TextEditingController(text: '2026-01-05T21:45:00+00:00');
+  final _controller = TextEditingController();
   Map<String, dynamic>? _result;
   String? _error;
 
   Future<void> _run() async {
     try {
-      final result = await widget.api.postJson('/api/replay', {'instrument_id': 'XAUUSD', 'timeframe': 'M15', 'as_of': _controller.text.trim()});
+      final body = <String, dynamic>{'instrument_id': 'XAUUSD', 'timeframe': 'M15'};
+      final asOf = _controller.text.trim();
+      if (asOf.isNotEmpty) body['as_of'] = asOf;
+      final result = await widget.api.postJson('/api/replay', body);
       setState(() {
         _result = result;
         _error = null;
@@ -184,7 +264,10 @@ class _ReplayPageState extends State<ReplayPage> {
       children: [
         const Panel(child: Text('Replay uses only candles that had opened by the selected time, and only higher-timeframe candles that had already closed.')),
         const SizedBox(height: 12),
-        TextField(controller: _controller, decoration: const InputDecoration(labelText: 'As of, UTC', border: OutlineInputBorder())),
+        TextField(
+          controller: _controller,
+          decoration: const InputDecoration(labelText: 'As of, UTC', helperText: 'Leave empty to replay the newest stored candle. Example: 2026-01-05T21:45:00+00:00', border: OutlineInputBorder()),
+        ),
         const SizedBox(height: 12),
         FilledButton(onPressed: _run, child: const Text('Replay XAUUSD')),
         if (_error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(_error!)),

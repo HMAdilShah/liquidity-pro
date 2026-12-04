@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.brokers.exness.client import ExnessClient
 from app.core.secrets import broker_settings, credential_status, update_saved_credentials
+from app.services.live_feed import TAPE, paper_at_market
 from app.database.session import get_factory
 from app.models import Alert, AuditEvent, BacktestRun, Experiment, JournalEntry, Promotion, StrategyVersion
 from app.services.workstation import (
@@ -63,7 +64,7 @@ class BacktestBody(BaseModel):
 
 class ReplayBody(BaseModel):
     instrument_id: str
-    as_of: datetime
+    as_of: datetime | None = None
     timeframe: str = "M15"
     strategy_version: str | None = None
 
@@ -110,6 +111,12 @@ class LiveBody(BaseModel):
     idempotency_key: str | None = None
 
 
+class PaperMarketBody(BaseModel):
+    instrument_id: str
+    side: str
+    volume: float = 0.01
+
+
 class ExnessSettingsBody(BaseModel):
     api_key: str | None = None
     account_id: str | None = None
@@ -138,6 +145,16 @@ def _runtime(request: Request, db: Session) -> dict:
         "exness_configured": broker_settings().exness_configured,
         "kill_switch": state.kill_switch,
     }
+
+
+@router.get("/quotes")
+def get_quotes() -> dict:
+    return TAPE.summary()
+
+
+@router.post("/paper/market")
+def post_paper_market(body: PaperMarketBody, db: Session = Depends(get_db)) -> dict:
+    return paper_at_market(db, body.instrument_id, body.side, body.volume)
 
 
 @router.get("/health")
@@ -239,7 +256,9 @@ def get_backtest(run_id: str, db: Session = Depends(get_db)) -> dict:
 
 @router.post("/replay")
 def post_replay(body: ReplayBody, db: Session = Depends(get_db)) -> dict:
-    moment = body.as_of if body.as_of.tzinfo else body.as_of.replace(tzinfo=timezone.utc)
+    moment = body.as_of
+    if moment is not None and moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
     return replay(db, body.instrument_id, moment, body.timeframe, body.strategy_version)
 
 
@@ -415,7 +434,19 @@ def post_journal(body: JournalBody, db: Session = Depends(get_db)) -> dict:
 @router.get("/alerts")
 def get_alerts(db: Session = Depends(get_db)) -> dict:
     rows = db.scalars(select(Alert).order_by(Alert.created_at.desc())).all()
-    return {"alerts": [{"id": row.id, "type": row.alert_type, "instrument_id": row.instrument_id, "message": row.message, "created_at": row.created_at.isoformat()} for row in rows]}
+    return {
+        "alerts": [
+            {
+                "id": row.id,
+                "type": row.alert_type,
+                "instrument_id": row.instrument_id,
+                "message": row.message,
+                "data_status": None if not row.payload else row.payload.get("data_status"),
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ]
+    }
 
 
 @router.get("/macro")

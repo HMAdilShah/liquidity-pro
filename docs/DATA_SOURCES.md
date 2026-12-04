@@ -3,7 +3,8 @@
 | Source | Status in this build | Notes |
 | --- | --- | --- |
 | Exness Trader API candles, ticks, account, orders | Implemented, inactive | Requires the four environment values in `.env.example`. Nothing is queried at startup. |
-| Simulated fixture | Active for XAUUSD, EURUSD, BTCUSD | Deterministic development prices. The gold series is the strategy test path with its quiet base joined to the scripted move, then shifted by 2550. Labeled `simulated` / `simulated_fixture`. Not a market quote. Restarting the API refreshes these rows and leaves any other source untouched. |
+| Yahoo Finance public chart | Active when the host can reach Yahoo | XAUUSD maps to COMEX gold futures `GC=F`, not Exness spot. EURUSD is `EURUSD=X`, BTCUSD is `BTC-USD`. A quote younger than 180 seconds is `live`, younger than 30 minutes is `delayed`, and older quotes are `stale`. Stale or missing quotes do not create a paper fill. These rows are `yahoo_finance` and are not executable. |
+| Simulated fixture | Fallback for XAUUSD, EURUSD, BTCUSD | Deterministic development prices. The gold series is the strategy test path with its quiet base joined to the scripted move, then shifted by 2550. Labeled `simulated` / `simulated_fixture`. Not a market quote. Restarting the API refreshes these rows and leaves any other source untouched. Charts prefer a non-simulated source when both exist. |
 | Instrument candidates | Registry only | XAGUSD, copper, indices, energy, and the listed stocks are unverified and not executable. |
 | CFTC COT, ETF flows, funding, liquidations | Unavailable | No values are estimated. COT would not be shown as real time even after a file import. |
 | Economic calendar | Unavailable | Forecast and actual fields are empty. |
