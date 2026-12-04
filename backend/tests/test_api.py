@@ -68,6 +68,23 @@ def test_dashboard_follows_the_ready_signal(client):
     assert body["orders_sent"] is False
 
 
+def test_each_signal_is_notified_once_with_the_time_it_appeared(client):
+    client.get("/api/observer")
+    first = client.get("/api/alerts")
+    assert first.status_code == 200
+    alerts = first.json()["alerts"]
+    assert alerts
+    gold = next(item for item in alerts if item["instrument_id"] == "XAUUSD")
+    assert gold["action"] == "BUY"
+    assert "PKT" in gold["appeared_label"]
+    assert gold["signal_label"]
+    assert "appeared at" in gold["message"]
+    again = client.get("/api/observer")
+    assert again.status_code == 200
+    second = client.get("/api/alerts").json()["alerts"]
+    assert len(second) == len(alerts)
+
+
 def test_health_and_dashboard_show_simulation_and_execution_off(client):
     health = client.get("/api/health")
     assert health.status_code == 200

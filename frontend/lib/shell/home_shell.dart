@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/api_client.dart';
+import '../notifications/signal_notices.dart';
 import '../features/market_pages.dart';
 import '../features/observer_page.dart';
 import '../features/system_pages.dart';
@@ -97,7 +98,12 @@ class _HomeShellState extends State<HomeShell> {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.all(16),
-              child: pages[_index].page,
+              child: Column(
+                children: [
+                  SignalNotices(api: api),
+                  Expanded(child: pages[_index].page),
+                ],
+              ),
             ),
           ),
         ],

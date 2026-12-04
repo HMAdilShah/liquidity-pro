@@ -283,7 +283,21 @@ class AlertsPage extends StatelessWidget {
             for (final raw in alerts)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Panel(child: Text('${(raw as Map)['type']}: ${raw['message']}${raw['data_status'] == null ? '' : ' (${raw['data_status']})'}')),
+                child: Panel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${actionLabel((raw as Map)['action']?.toString())} ${raw['instrument_id'] ?? ''} · appeared ${raw['appeared_label'] ?? ''}',
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      if (raw['signal_label'] != null) Text('Candle ${raw['signal_label']}'),
+                      Text('Entry ${pretty(raw['entry'])}   SL ${pretty(raw['stop'])}   TP1 ${pretty(raw['tp1'])}'),
+                      const SizedBox(height: 6),
+                      Text(raw['message']?.toString() ?? ''),
+                    ],
+                  ),
+                ),
               ),
           ],
         );

@@ -33,7 +33,7 @@ from app.paper.engine import PaperBook
 from app.market_data.public_feed import FEEDS
 from app.services.live_feed import TAPE
 from app.strategy.engine.analyze import analyze
-from app.strategy.liquidity.sessions import to_pkt
+from app.strategy.liquidity.sessions import KARACHI, to_pkt
 from app.strategy.types import Candle, InstrumentProfile, MarketContext, StrategyConfig
 
 TIMEFRAME_SECONDS = {
@@ -199,8 +199,17 @@ def evaluate(db: Session, instrument_id: str, timeframe: str = "M15", as_of: dat
     return payload
 
 
+def _signal_worth_notice(payload: dict) -> bool:
+    action = payload.get("action")
+    if payload.get("strategy_version") is None:
+        return False
+    if action in {"BUY", "SELL"}:
+        return True
+    return action == "WAITING_FOR_CONFIRMATION" and payload.get("entry") is not None and payload.get("stop") is not None
+
+
 def _remember_signal(db: Session, payload: dict) -> None:
-    if payload.get("action") not in {"BUY", "SELL"} or payload.get("strategy_version") is None:
+    if not _signal_worth_notice(payload):
         return
     last = db.scalar(
         select(SignalLog)
@@ -713,21 +722,55 @@ def dashboard(db: Session, runtime: dict) -> dict:
     }
 
 
+def _pkt_label(moment: datetime) -> str:
+    local = moment.astimezone(KARACHI)
+    hour = local.hour % 12 or 12
+    suffix = "AM" if local.hour < 12 else "PM"
+    return f"{local.day} {local.strftime('%b')}, {hour}:{local.minute:02d} {suffix} PKT"
+
+
 def _maybe_alert(db: Session, decision: dict) -> None:
-    if decision.get("action") not in {"BUY", "SELL"}:
+    if not _signal_worth_notice(decision):
         return
     key = f"{decision.get('instrument_id')}:{decision.get('setup_id')}:{decision.get('action')}"
     existing = db.scalar(select(Alert).where(Alert.dedupe_key == key))
     if existing is not None:
         return
+    appeared = datetime.now(timezone.utc)
+    signal_at = None
+    if decision.get("data_timestamp"):
+        signal_at = datetime.fromisoformat(decision["data_timestamp"])
+        if signal_at.tzinfo is None:
+            signal_at = signal_at.replace(tzinfo=timezone.utc)
+    action = decision.get("action") or "NO_TRADE"
+    name = "BUY" if action == "BUY" else "SELL" if action == "SELL" else "Plan"
+    instrument = decision.get("instrument_id") or "instrument"
+    appeared_label = _pkt_label(appeared)
+    signal_label = None if signal_at is None else _pkt_label(signal_at)
+    levels = f"Entry {decision.get('entry')}  SL {decision.get('stop')}  TP1 {decision.get('tp1')}  TP2 {decision.get('tp2')}  TP3 {decision.get('tp3')}"
+    when = appeared_label if signal_label is None else f"{appeared_label} (candle {signal_label})"
     db.add(
         Alert(
             id=str(uuid.uuid4()),
-            alert_type=f"signal_{decision['action'].lower()}",
+            alert_type=f"signal_{action.lower()}",
             instrument_id=decision.get("instrument_id"),
-            message=f"{decision['action']} checklist passed for {decision.get('instrument_id')} on {decision.get('data_status') or 'unlabeled'} data. This is not an executed order.",
+            message=f"{name} {instrument} appeared at {when}. {levels}. This is not an order.",
             dedupe_key=key,
-            payload={"data_status": decision.get("data_status"), "score": decision.get("score")},
+            payload={
+                "data_status": decision.get("data_status"),
+                "score": decision.get("score"),
+                "action": action,
+                "entry": decision.get("entry"),
+                "stop": decision.get("stop"),
+                "tp1": decision.get("tp1"),
+                "tp2": decision.get("tp2"),
+                "tp3": decision.get("tp3"),
+                "appeared_at": appeared.isoformat(),
+                "appeared_pkt": to_pkt(appeared),
+                "appeared_label": appeared_label,
+                "signal_pkt": None if signal_at is None else to_pkt(signal_at),
+                "signal_label": signal_label,
+            },
         )
     )
 

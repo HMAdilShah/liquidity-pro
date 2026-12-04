@@ -462,7 +462,17 @@ def get_alerts(db: Session = Depends(get_db)) -> dict:
                 "instrument_id": row.instrument_id,
                 "message": row.message,
                 "data_status": None if not row.payload else row.payload.get("data_status"),
-                "created_at": row.created_at.isoformat(),
+                "action": None if not row.payload else row.payload.get("action"),
+                "entry": None if not row.payload else row.payload.get("entry"),
+                "stop": None if not row.payload else row.payload.get("stop"),
+                "tp1": None if not row.payload else row.payload.get("tp1"),
+                "tp2": None if not row.payload else row.payload.get("tp2"),
+                "tp3": None if not row.payload else row.payload.get("tp3"),
+                "appeared_at": None if not row.payload else row.payload.get("appeared_at"),
+                "appeared_pkt": None if not row.payload else row.payload.get("appeared_pkt"),
+                "appeared_label": None if not row.payload else row.payload.get("appeared_label"),
+                "signal_label": None if not row.payload else row.payload.get("signal_label"),
+                "created_at": row.created_at.isoformat() if row.created_at else None,
             }
             for row in rows
         ]
