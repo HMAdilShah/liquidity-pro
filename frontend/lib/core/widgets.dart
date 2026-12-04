@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'api_client.dart';
 
 class Panel extends StatelessWidget {
-  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(16)});
+  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(12)});
 
   final Widget child;
   final EdgeInsets padding;
@@ -14,9 +14,9 @@ class Panel extends StatelessWidget {
       width: double.infinity,
       padding: padding,
       decoration: BoxDecoration(
-        color: const Color(0xFF141A21),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFF24303A)),
+        color: const Color(0xFF0D2033),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFF1B3A55)),
       ),
       child: child,
     );

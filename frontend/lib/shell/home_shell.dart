@@ -29,6 +29,7 @@ class _HomeShellState extends State<HomeShell> {
     'swing': true,
   };
   bool _weekendSession = true;
+  bool _chartVisible = true;
   String _sound = 'chime';
 
   static const _sounds = [
@@ -58,6 +59,7 @@ class _HomeShellState extends State<HomeShell> {
       _sound = savedSound;
     }
     _weekendSession = prefs.getBool('weekend-session') ?? true;
+    _chartVisible = prefs.getBool('chart-visible') ?? true;
     final raw = prefs.getString('desk-enabled');
     if (!mounted) return;
     if (raw == null || raw.isEmpty) {
@@ -101,6 +103,12 @@ class _HomeShellState extends State<HomeShell> {
     await prefs.setBool('weekend-session', value);
   }
 
+  Future<void> _setChartVisible(bool value) async {
+    setState(() => _chartVisible = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('chart-visible', value);
+  }
+
   Future<void> _setSound(String id) async {
     setState(() => _sound = id);
     playReadySound(id);
@@ -124,12 +132,13 @@ class _HomeShellState extends State<HomeShell> {
       body: LayoutBuilder(
         builder: (context, constraints) {
           final page = Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
             child: HomePage(
               api: api,
               style: _style,
               enabled: _enabledStyles,
               weekendSession: _weekendSession,
+              chartVisible: _chartVisible,
               alertSound: _sound,
               onStyle: (value) => setState(() => _style = value),
             ),
@@ -172,6 +181,7 @@ class _HomeShellState extends State<HomeShell> {
             ],
           ),
           _weekendSwitch(compact: true),
+          _chartSwitch(compact: true),
           _soundPicker(),
           if (kIsWeb) _appDownloads(),
         ],
@@ -180,7 +190,7 @@ class _HomeShellState extends State<HomeShell> {
     }
     return Container(
       width: 220,
-      color: const Color(0xFF0E1318),
+      color: const Color(0xFF081827),
       child: ListView(
         padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
         children: [
@@ -194,6 +204,7 @@ class _HomeShellState extends State<HomeShell> {
           const SizedBox(height: 8),
           for (final desk in _desks) _deskSwitch(desk.$1, desk.$2),
           _weekendSwitch(),
+          _chartSwitch(),
           _soundPicker(),
           if (kIsWeb) _appDownloads(),
         ],
@@ -209,6 +220,17 @@ class _HomeShellState extends State<HomeShell> {
       subtitle: compact ? null : const Text('Sat–Sun PKT: XAUUSD247, BTCUSD, ETHUSD only'),
       value: _weekendSession,
       onChanged: _setWeekendSession,
+    );
+  }
+
+  Widget _chartSwitch({bool compact = false}) {
+    return SwitchListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      title: Text(compact ? 'Chart' : 'Show chart'),
+      subtitle: compact ? null : const Text('Turn off for a wider, more compact ticket board'),
+      value: _chartVisible,
+      onChanged: _setChartVisible,
     );
   }
 
@@ -302,7 +324,7 @@ class _HomeShellState extends State<HomeShell> {
     return Padding(
       padding: EdgeInsets.only(right: rail ? 0 : 8, bottom: rail ? 8 : 0),
       child: Material(
-        color: selected ? const Color(0xFF24303A) : const Color(0xFF141A21),
+        color: selected ? const Color(0xFF123A56) : const Color(0xFF0D2033),
         borderRadius: BorderRadius.circular(12),
         child: InkWell(
           borderRadius: BorderRadius.circular(12),

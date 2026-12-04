@@ -38,7 +38,7 @@ class _LiquidityAppState extends State<LiquidityApp> {
   @override
   Widget build(BuildContext context) {
     const gold = Color(0xFFD4A853);
-    const surface = Color(0xFF12171D);
+    const surface = Color(0xFF0D2033);
     final scheme = ColorScheme.fromSeed(seedColor: gold, brightness: Brightness.dark).copyWith(
       surface: surface,
       primary: gold,
@@ -49,10 +49,10 @@ class _LiquidityAppState extends State<LiquidityApp> {
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: scheme,
-        scaffoldBackgroundColor: const Color(0xFF0B0E11),
-        appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF0E1318), foregroundColor: Color(0xFFE6EDF3)),
-        navigationRailTheme: const NavigationRailThemeData(backgroundColor: Color(0xFF0E1318)),
-        dividerColor: const Color(0xFF24303A),
+        scaffoldBackgroundColor: const Color(0xFF07111F),
+        appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF081827), foregroundColor: Color(0xFFE8F1F8)),
+        navigationRailTheme: const NavigationRailThemeData(backgroundColor: Color(0xFF081827)),
+        dividerColor: const Color(0xFF1B3A55),
       ),
       home: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
           ? const PhoneDesk()

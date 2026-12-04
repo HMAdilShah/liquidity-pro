@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import BaseModel, Field
@@ -490,6 +490,16 @@ def post_journal(body: JournalBody, db: Session = Depends(get_db)) -> dict:
 @router.get("/alerts")
 def get_alerts(db: Session = Depends(get_db)) -> dict:
     rows = db.scalars(select(Alert).order_by(Alert.created_at.desc())).all()
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=20)
+    rows = [
+        row
+        for row in rows
+        if row.created_at is not None
+        and (row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=timezone.utc)) >= cutoff
+        and (row.payload or {}).get("action") in {"BUY", "SELL"}
+        and (row.payload or {}).get("entry") is not None
+        and (row.payload or {}).get("stop") is not None
+    ]
     return {
         "alerts": [
             {
@@ -499,6 +509,7 @@ def get_alerts(db: Session = Depends(get_db)) -> dict:
                 "message": row.message,
                 "data_status": None if not row.payload else row.payload.get("data_status"),
                 "action": None if not row.payload else row.payload.get("action"),
+                "style": "liquidity" if not row.payload else row.payload.get("style", "liquidity"),
                 "entry": None if not row.payload else row.payload.get("entry"),
                 "stop": None if not row.payload else row.payload.get("stop"),
                 "tp1": None if not row.payload else row.payload.get("tp1"),

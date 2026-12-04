@@ -124,6 +124,18 @@
         tone(784, 0, 0.2, "sine", 0.08);
         tone(1175, 0.13, 0.32, "sine", 0.065);
       },
+      configure: function (enabled, weekendSession) {
+        var message = {
+          type: "configure",
+          enabled: String(enabled || "").split(",").filter(Boolean),
+          weekendSession: Boolean(weekendSession)
+        };
+        var controller = navigator.serviceWorker && navigator.serviceWorker.controller;
+        if (controller) controller.postMessage(message);
+        else if ("serviceWorker" in navigator) navigator.serviceWorker.ready.then(function (registration) {
+          if (registration.active) registration.active.postMessage(message);
+        });
+      },
       ping: function () {
         if (!("serviceWorker" in navigator)) return;
         var controller = navigator.serviceWorker.controller;

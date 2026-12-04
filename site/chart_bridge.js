@@ -18,11 +18,11 @@
     var volume = el._lpVolume;
     if (!chart) {
       chart = LightweightCharts.createChart(el, {
-        layout: { background: { color: "#0e1318" }, textColor: "#c5ced6" },
-        grid: { vertLines: { color: "#1c242d" }, horzLines: { color: "#1c242d" } },
+        layout: { background: { color: "#081827" }, textColor: "#c9d8e6" },
+        grid: { vertLines: { color: "#12304a" }, horzLines: { color: "#12304a" } },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        rightPriceScale: { borderColor: "#2a3440" },
-        timeScale: { borderColor: "#2a3440", timeVisible: true, secondsVisible: false },
+        rightPriceScale: { borderColor: "#1b3a55" },
+        timeScale: { borderColor: "#1b3a55", timeVisible: true, secondsVisible: false },
         autoSize: true,
       });
       series = chart.addCandlestickSeries({

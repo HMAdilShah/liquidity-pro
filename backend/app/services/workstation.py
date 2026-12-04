@@ -203,9 +203,7 @@ def _signal_worth_notice(payload: dict) -> bool:
     action = payload.get("action")
     if payload.get("strategy_version") is None:
         return False
-    if action in {"BUY", "SELL"}:
-        return True
-    return action == "WAITING_FOR_CONFIRMATION" and payload.get("entry") is not None and payload.get("stop") is not None
+    return action in {"BUY", "SELL"} and payload.get("entry") is not None and payload.get("stop") is not None
 
 
 def _remember_signal(db: Session, payload: dict) -> None:
@@ -891,6 +889,7 @@ def _maybe_alert(db: Session, decision: dict) -> None:
                 "data_status": decision.get("data_status"),
                 "score": decision.get("score"),
                 "action": action,
+                "style": decision.get("style") or "liquidity",
                 "entry": decision.get("entry"),
                 "stop": decision.get("stop"),
                 "tp1": decision.get("tp1"),

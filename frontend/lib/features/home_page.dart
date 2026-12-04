@@ -18,6 +18,7 @@ class HomePage extends StatefulWidget {
     this.onStyle,
     this.enabled = const {'liquidity', 'price', 'swing'},
     this.weekendSession = true,
+    this.chartVisible = true,
     this.alertSound = 'chime',
   });
 
@@ -26,6 +27,7 @@ class HomePage extends StatefulWidget {
   final ValueChanged<String>? onStyle;
   final Set<String> enabled;
   final bool weekendSession;
+  final bool chartVisible;
   final String alertSound;
 
   @override
@@ -58,6 +60,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _alertPermission = alertPermission();
+    configureReadyAlerts(widget.enabled, widget.weekendSession);
     _loadTodo().then((_) {
       if (mounted) _load();
     });
@@ -67,6 +70,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void didUpdateWidget(HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    configureReadyAlerts(widget.enabled, widget.weekendSession);
     if (oldWidget.weekendSession != widget.weekendSession) {
       _selected = null;
       _chart = null;
@@ -90,6 +94,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _load() async {
+    configureReadyAlerts(widget.enabled, widget.weekendSession);
     pingAlertWorker();
     try {
       final trail = _trail ? '1' : '0';
@@ -177,12 +182,7 @@ class _HomePageState extends State<HomePage> {
   void _noticeReady(List<Map<String, dynamic>> rows) {
     var play = false;
     for (final row in rows) {
-      final action = row['action']?.toString();
-      if (!_deskEnabled(row)) continue;
-      if (!_sessionAllows(row)) continue;
-      if (action != 'BUY' && action != 'SELL') continue;
-      if (row['fresh'] != true) continue;
-      if (row['order_valid'] == false) continue;
+      if (!_showInList(row)) continue;
       final id = _tradeId(row);
       if (_heard.contains(id)) continue;
       _heard.add(id);
@@ -420,17 +420,29 @@ class _HomePageState extends State<HomePage> {
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 980;
         final follow = shown == null ? const <Widget>[] : _follow(shown, (_board?['record'] as Map?)?.cast<String, dynamic>());
-        final chart = _chartPanel();
+        final chart = widget.chartVisible ? _chartPanel() : const SizedBox.shrink();
         final tools = _tools(shown);
         final pairs = _pairGrid(rows, wide);
-        final tickets = _ticketBoard(wide);
+        final ticketColumns = !wide ? 1 : !widget.chartVisible && constraints.maxWidth >= 1180 ? 3 : 2;
+        final tickets = _ticketBoard(ticketColumns);
         final details = _details(shown, pairs, tools, follow);
         if (!wide) {
           return ListView(
             children: [
               tickets,
-              const SizedBox(height: 12),
-              chart,
+              if (widget.chartVisible) ...[
+                const SizedBox(height: 10),
+                chart,
+              ],
+              details,
+            ],
+          );
+        }
+        if (!widget.chartVisible) {
+          return ListView(
+            children: [
+              tickets,
+              const SizedBox(height: 8),
               details,
             ],
           );
@@ -596,8 +608,8 @@ class _HomePageState extends State<HomePage> {
         width: 148,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: const Color(0xFF141A21),
-          borderRadius: BorderRadius.circular(12),
+          color: const Color(0xFF0A1A2A),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(color: color.withValues(alpha: 0.7)),
         ),
         child: Column(
@@ -665,21 +677,22 @@ class _HomePageState extends State<HomePage> {
     return available;
   }
 
-  Widget _ticketBoard(bool wide) {
+  Widget _ticketBoard(int columns) {
     final available = _readyRows();
     final cards = <Widget>[];
-    if (!wide) {
+    if (columns == 1) {
       cards.addAll(available.map(_todoCard));
     } else {
-      for (var index = 0; index < available.length; index += 2) {
+      for (var index = 0; index < available.length; index += columns) {
         cards.add(Padding(
-          padding: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.only(bottom: 6),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(child: _todoCard(available[index], pad: false)),
-              const SizedBox(width: 12),
-              Expanded(child: index + 1 < available.length ? _todoCard(available[index + 1], pad: false) : const SizedBox.shrink()),
+              for (var offset = 0; offset < columns; offset++) ...[
+                if (offset > 0) const SizedBox(width: 8),
+                Expanded(child: index + offset < available.length ? _todoCard(available[index + offset], pad: false) : const SizedBox.shrink()),
+              ],
             ],
           ),
         ));
@@ -765,10 +778,10 @@ class _HomePageState extends State<HomePage> {
     final updateTitle = stage == 'aim_tp3' ? 'Move the stop to TP1' : 'Move the stop to break even';
     final selected = row['instrument_id']?.toString() == _selected && (row['style']?.toString() ?? widget.style) == widget.style;
     return Padding(
-      padding: EdgeInsets.only(bottom: pad ? 8 : 0),
+      padding: EdgeInsets.only(bottom: pad ? 6 : 0),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           border: Border.all(color: selected ? const Color(0xFFD4A853) : Colors.transparent, width: 2),
         ),
         child: Panel(
@@ -824,7 +837,7 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             ],
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             if (status == 'open') ...[
               Row(
                 children: [
@@ -839,7 +852,7 @@ class _HomePageState extends State<HomePage> {
                   Expanded(child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Step 3 · Placed'))),
                 ],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton(
@@ -847,14 +860,14 @@ class _HomePageState extends State<HomePage> {
                   child: const Text('Step 2 · Open chart'),
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
             ],
             _copyButton('Entry', row['entry'], const Color(0xFFD4A853)),
             _copyButton('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: row['action']?.toString()),
             _copyButton('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: row['action']?.toString()),
             _copyButton('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: row['action']?.toString()),
             _copyButton('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: row['action']?.toString()),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             if (status != 'open')
               Row(
                 children: [
@@ -881,7 +894,7 @@ class _HomePageState extends State<HomePage> {
           onPressed: text.isEmpty ? null : () => _copyLevel(name, price),
           style: OutlinedButton.styleFrom(
             alignment: Alignment.centerLeft,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           ),
           child: Row(
             children: [
@@ -890,7 +903,7 @@ class _HomePageState extends State<HomePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(text.isEmpty ? '—' : text, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                    Text(text.isEmpty ? '—' : text, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                     if (result.isNotEmpty) Text(result, style: TextStyle(color: resultColor, fontWeight: FontWeight.w700, fontSize: 13)),
                   ],
                 ),
@@ -955,9 +968,9 @@ class _HomePageState extends State<HomePage> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     decoration: BoxDecoration(
-                      color: row['instrument_id']?.toString() == _selected ? const Color(0xFF24303A) : const Color(0xFF141A21),
+                      color: row['instrument_id']?.toString() == _selected ? const Color(0xFF123A56) : const Color(0xFF0A1A2A),
                       borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: row['action'] == 'BUY' ? const Color(0xFF3DD68C) : row['action'] == 'SELL' ? const Color(0xFFFF5D73) : const Color(0xFF24303A)),
+                      border: Border.all(color: row['action'] == 'BUY' ? const Color(0xFF3DD68C) : row['action'] == 'SELL' ? const Color(0xFFFF5D73) : const Color(0xFF1B3A55)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,

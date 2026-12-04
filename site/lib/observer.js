@@ -245,7 +245,9 @@ async function alerts(trail = true) {
   for (const style of ["liquidity", "price", "swing"]) {
     const view = await board(trail, style);
     for (const row of view.rows) {
-      if ((row.action !== "BUY" && row.action !== "SELL") || !row.fresh) continue;
+      const setup = Date.parse(row.setup_time || row.candle_time || "");
+      const tooLate = Number.isFinite(setup) && Date.now() - (setup + 15 * 60 * 1000) > 20 * 60 * 1000;
+      if ((row.action !== "BUY" && row.action !== "SELL") || !row.fresh || !row.order_valid || tooLate) continue;
       notices.push({
       id: `${style}:${row.instrument_id}:${row.action}:${row.setup_time || row.candle_time}`,
       style,

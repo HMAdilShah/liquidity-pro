@@ -46,21 +46,42 @@ function percent(level, entry) {
   return ` ${sign}${value.toFixed(2)}%`;
 }
 
+function isWeekendPkt() {
+  const pkt = new Date(Date.now() + 5 * 60 * 60 * 1000);
+  return pkt.getUTCDay() === 0 || pkt.getUTCDay() === 6;
+}
+
+function isReadyNow(alert, config) {
+  if (!config.enabled.includes(alert.style)) return false;
+  if (isWeekendPkt()) {
+    if (!config.weekendSession) return false;
+    if (!["XAUUSD247", "BTCUSD", "ETHUSD"].includes(alert.instrument_id)) return false;
+  }
+  const setup = Date.parse(alert.appeared_at || "");
+  if (Number.isFinite(setup) && Date.now() - (setup + 15 * 60 * 1000) > 20 * 60 * 1000) return false;
+  return alert.action === "BUY" || alert.action === "SELL";
+}
+
 async function checkSignals() {
   const response = await fetch("/api/alerts", { cache: "no-store" });
   if (!response.ok) return;
   const data = await response.json();
   const alerts = data.alerts || [];
   const db = await openStore();
+  const config = (await read(db, "meta", "config")) || {
+    enabled: ["liquidity", "price", "swing"],
+    weekendSession: true,
+  };
+  const visible = alerts.filter((alert) => isReadyNow(alert, config));
   const seeded = await read(db, "meta", "seeded");
   if (!seeded) {
-    for (const alert of alerts) {
+    for (const alert of visible) {
       if (alert.id) await write(db, "seen", alert.id, true);
     }
     await write(db, "meta", "seeded", true);
     return;
   }
-  for (const alert of alerts) {
+  for (const alert of visible) {
     if (!alert.id || (await read(db, "seen", alert.id))) continue;
     await write(db, "seen", alert.id, true);
     const title = `${alert.action || "Plan"} ${alert.instrument_id || ""}`.trim();
@@ -80,6 +101,17 @@ self.addEventListener("periodicsync", (event) => {
 });
 
 self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "configure") {
+    event.waitUntil((async () => {
+      const db = await openStore();
+      await write(db, "meta", "config", {
+        enabled: Array.isArray(event.data.enabled) ? event.data.enabled : [],
+        weekendSession: Boolean(event.data.weekendSession),
+      });
+      await checkSignals();
+    })());
+    return;
+  }
   if (event.data && event.data.type === "check") event.waitUntil(checkSignals());
 });
 
