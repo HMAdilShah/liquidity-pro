@@ -24,6 +24,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  static const Duration _readyWindow = Duration(minutes: 20);
   Map<String, dynamic>? _board;
   List<Map<String, dynamic>> _orders = const [];
   String? _openSymbol;
@@ -204,6 +205,12 @@ class _HomePageState extends State<HomePage> {
     if (row['entry'] == null || row['stop'] == null) return false;
     if (row['fresh'] == false) return false;
     if (row['order_valid'] == false) return false;
+    final raw = row['setup_time']?.toString();
+    final setupAt = raw == null || raw.isEmpty ? null : DateTime.tryParse(raw);
+    if (setupAt != null) {
+      final appearedAt = setupAt.toUtc().add(const Duration(minutes: 15));
+      if (DateTime.now().toUtc().difference(appearedAt) > _readyWindow) return false;
+    }
     return true;
   }
 
