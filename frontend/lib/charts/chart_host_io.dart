@@ -30,7 +30,6 @@ class _CandlePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final levels = (decision['levels'] as Map?) ?? const {};
-    final pools = ((decision['liquidity'] as List?) ?? const []).whereType<Map>().where((pool) => pool['untouched'] == true).toList();
     var minPrice = double.infinity;
     var maxPrice = -double.infinity;
     void consider(Object? value) {
@@ -44,11 +43,8 @@ class _CandlePainter extends CustomPainter {
       consider(candle['low']);
       consider(candle['high']);
     }
-    for (final value in levels.values) {
-      consider(value);
-    }
-    for (final pool in pools.take(8)) {
-      consider(pool['price']);
+    for (final key in ['entry', 'stop', 'tp1', 'tp2', 'tp3']) {
+      consider(levels[key] ?? decision[key]);
     }
     final span = math.max(0.0001, (maxPrice - minPrice) * 1.12);
     final mid = (maxPrice + minPrice) / 2;
@@ -71,32 +67,31 @@ class _CandlePainter extends CustomPainter {
       final height = math.max(1.0, (yOf(open) - yOf(close)).abs());
       canvas.drawRect(Rect.fromLTWH(x - bodyWidth / 2, top, bodyWidth, height), Paint()..color = paint.color);
     }
+    final entry = (levels['entry'] ?? decision['entry']);
+    String withPercent(String name, Object? value) {
+      if (value is! num || entry is! num || entry == 0 || name == 'Entry') return name;
+      final pct = (value - entry) / entry * 100;
+      final sign = pct > 0 ? '+' : '';
+      return '$name $sign${pct.toStringAsFixed(2)}%';
+    }
+
     void level(String key, Color color, String label) {
-      final value = levels[key] ?? decision[key == 'stop' ? 'stop' : key];
+      final value = levels[key] ?? decision[key];
       if (value is! num) return;
       final y = yOf(value.toDouble());
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), Paint()..color = color..strokeWidth = key == 'entry' || key == 'stop' || key == 'tp1' ? 2 : 1);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), Paint()..color = color..strokeWidth = 2);
       final painter = TextPainter(
-        text: TextSpan(text: label, style: TextStyle(color: color, fontSize: 11)),
+        text: TextSpan(text: withPercent(label, value), style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)),
         textDirection: TextDirection.ltr,
       )..layout();
-      painter.paint(canvas, Offset(8, y - 14));
+      painter.paint(canvas, Offset(8, y - 16));
     }
 
     level('entry', const Color(0xFFD4A853), 'Entry');
     level('stop', const Color(0xFFFF5D73), 'SL');
     level('tp1', const Color(0xFF3DD68C), 'TP1');
-    level('sweep_extreme', const Color(0xFFD4A853), 'Sweep');
-    level('reclaim', const Color(0xFF8AB4FF), 'Reclaim');
     level('tp2', const Color(0xFF7DCEA0), 'TP2');
     level('tp3', const Color(0xFF5DADE2), 'TP3');
-    for (final pool in pools.take(8)) {
-      final price = pool['price'];
-      if (price is! num) continue;
-      final y = yOf(price.toDouble());
-      final color = pool['side'] == 'BSL' ? const Color(0xFF8AB4FF) : const Color(0xFFC792EA);
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), Paint()..color = color.withValues(alpha: 0.7)..strokeWidth = 1);
-    }
   }
 
   @override

@@ -1,11 +1,11 @@
 {
-    "name": "liquidity_pro",
-    "short_name": "liquidity_pro",
-    "start_url": ".",
+    "name": "LiquidityPro",
+    "short_name": "LiquidityPro",
+    "start_url": "/",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#0B0E11",
+    "theme_color": "#0B0E11",
+    "description": "Manual trading observer. Follow entry, stop, and targets. No order is sent.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

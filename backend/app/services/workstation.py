@@ -281,6 +281,7 @@ def _manual_row(db: Session, instrument_id: str) -> dict:
         "tp2": payload.get("tp2"),
         "tp3": payload.get("tp3"),
         "plan": plan,
+        "signal_label": _candle_label(payload.get("data_timestamp")),
         "orders_sent": False,
     }
 
@@ -720,6 +721,15 @@ def dashboard(db: Session, runtime: dict) -> dict:
         "order_book": {"status": "unavailable", "reason": "No order-book feed is connected."},
         "system": {"ok": True, "automated_execution_default": False},
     }
+
+
+def _candle_label(stamp) -> str | None:
+    if not stamp:
+        return None
+    moment = datetime.fromisoformat(stamp) if isinstance(stamp, str) else stamp
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return _pkt_label(moment)
 
 
 def _pkt_label(moment: datetime) -> str:

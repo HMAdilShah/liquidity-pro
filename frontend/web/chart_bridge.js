@@ -65,28 +65,7 @@
       if (bar.low < minP) minP = bar.low;
       if (bar.high > maxP) maxP = bar.high;
     });
-    var span = Math.max(maxP - minP, 0.0001);
-    var pad = span * 0.08;
-    var baseMin = minP;
-    var baseMax = maxP;
-    function nearPrice(price, slack) {
-      return price !== null && price !== undefined && isFinite(price) && price >= baseMin - slack && price <= baseMax + slack;
-    }
-    function line(price, color, title, style, expand, width) {
-      if (!nearPrice(price, expand ? span * 2 : span * 0.2)) return;
-      if (expand) {
-        if (price < minP) minP = price;
-        if (price > maxP) maxP = price;
-      }
-      el._lpLines.push(series.createPriceLine({
-        price: price,
-        color: color,
-        lineWidth: width || (title === "Last" ? 2 : 1),
-        title: title,
-        lineStyle: style == null ? 2 : style,
-        axisLabelVisible: true,
-      }));
-    }
+    var pad = Math.max(maxP - minP, 0.0001) * 0.08;
     function tradeLine(price, color, title) {
       if (price === null || price === undefined || !isFinite(price)) return;
       if (price < minP) minP = price;
@@ -100,6 +79,12 @@
         axisLabelVisible: true,
       }));
     }
+    function moveLabel(name, price, entry) {
+      if (entry === null || entry === undefined || !isFinite(entry) || entry === 0 || !isFinite(price)) return name;
+      var pct = ((price - entry) / entry) * 100;
+      var sign = pct > 0 ? "+" : "";
+      return name + " " + sign + pct.toFixed(2) + "%";
+    }
     var decision = payload.decision || {};
     var levels = decision.levels || {};
     var entryPrice = levels.entry != null ? levels.entry : decision.entry;
@@ -107,57 +92,12 @@
     var tp1Price = levels.tp1 != null ? levels.tp1 : decision.tp1;
     var tp2Price = levels.tp2 != null ? levels.tp2 : decision.tp2;
     var tp3Price = levels.tp3 != null ? levels.tp3 : decision.tp3;
-    var tradePrices = [entryPrice, stopPrice, tp1Price, tp2Price, tp3Price].filter(function (price) {
-      return price !== null && price !== undefined && isFinite(price);
-    });
-    function covered(price) {
-      if (price === null || price === undefined || !isFinite(price)) return true;
-      return tradePrices.some(function (level) {
-        return Math.abs(level - price) <= Math.max(Math.abs(level) * 0.00005, span * 0.004);
-      });
-    }
     tradeLine(entryPrice, "#d4a853", "Entry");
-    tradeLine(stopPrice, "#ff5d73", "SL");
-    tradeLine(tp1Price, "#3dd68c", "TP1");
-    tradeLine(tp2Price, "#7dcea0", "TP2");
-    tradeLine(tp3Price, "#5dade2", "TP3");
-    if (!covered(levels.sweep_extreme)) line(levels.sweep_extreme, "#d4a853", "Sweep", 0, true, 1);
-    if (!covered(levels.reclaim)) line(levels.reclaim, "#8ab4ff", "Reclaim", 0, true, 1);
-    var quote = payload.quote || {};
-    if (quote.status === "live" || quote.status === "delayed") {
-      line(quote.price, "#e6edf3", "Last", 0, true);
-    }
-    (decision.liquidity || []).filter(function (pool) {
-      return pool && pool.untouched && !pool.invalidated && !covered(pool.price);
-    }).slice(-4).forEach(function (pool) {
-      line(pool.price, pool.side === "BSL" ? "#8ab4ff" : "#c792ea", pool.side || "LQ", 1, false);
-    });
-    (decision.fvgs || []).filter(function (zone) {
-      return zone && !zone.fully_mitigated && !zone.invalidated;
-    }).slice(-2).forEach(function (zone) {
-      var name = zone.direction === "bullish" ? "Bull FVG" : "Bear FVG";
-      line(zone.lower, "#5dade2", name, 0, false);
-      line(zone.upper, "#5dade2", "", 0, false);
-    });
-    (decision.order_blocks || []).filter(function (block) {
-      return block && !block.mitigated && !block.invalidated;
-    }).slice(-1).forEach(function (block) {
-      line(block.lower, "#e0a15a", "OB", 3, false);
-      line(block.upper, "#e0a15a", "", 3, false);
-    });
-    var rawMarkers = decision.markers || [];
-    series.setMarkers(rawMarkers.map(function (marker) {
-      var kind = marker.kind || "";
-      var color = kind === "BUY" ? "#3dd68c" : kind === "SELL" ? "#ff5d73" : kind === "SWEEP" ? "#d4a853" : "#8ab4ff";
-      var labeled = kind === "BUY" || kind === "SELL" || kind === "SWEEP";
-      return {
-        time: Math.floor(Date.parse(marker.time) / 1000),
-        position: marker.direction === "bullish" ? "belowBar" : "aboveBar",
-        color: color,
-        shape: marker.direction === "bullish" ? "arrowUp" : "arrowDown",
-        text: labeled ? kind : "",
-      };
-    }).filter(function (marker) { return isFinite(marker.time); }));
+    tradeLine(stopPrice, "#ff5d73", moveLabel("SL", stopPrice, entryPrice));
+    tradeLine(tp1Price, "#3dd68c", moveLabel("TP1", tp1Price, entryPrice));
+    tradeLine(tp2Price, "#7dcea0", moveLabel("TP2", tp2Price, entryPrice));
+    tradeLine(tp3Price, "#5dade2", moveLabel("TP3", tp3Price, entryPrice));
+    series.setMarkers([]);
     series.applyOptions({
       autoscaleInfoProvider: function () {
         return { priceRange: { minValue: minP - pad, maxValue: maxP + pad } };

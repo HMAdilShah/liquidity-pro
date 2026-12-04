@@ -1,0 +1,88 @@
+const DB = "liquiditypro-alerts";
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(self.skipWaiting());
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+function openStore() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains("seen")) db.createObjectStore("seen");
+      if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function read(db, store, key) {
+  return new Promise((resolve) => {
+    const tx = db.transaction(store, "readonly");
+    const get = tx.objectStore(store).get(key);
+    get.onsuccess = () => resolve(get.result);
+    get.onerror = () => resolve(undefined);
+  });
+}
+
+function write(db, store, key, value) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function percent(level, entry) {
+  if (level == null || entry == null || !isFinite(level) || !isFinite(entry) || entry === 0) return "";
+  const value = ((level - entry) / entry) * 100;
+  const sign = value > 0 ? "+" : "";
+  return ` ${sign}${value.toFixed(2)}%`;
+}
+
+async function checkSignals() {
+  const response = await fetch("/api/alerts", { cache: "no-store" });
+  if (!response.ok) return;
+  const data = await response.json();
+  const alerts = data.alerts || [];
+  const db = await openStore();
+  const seeded = await read(db, "meta", "seeded");
+  if (!seeded) {
+    for (const alert of alerts) {
+      if (alert.id) await write(db, "seen", alert.id, true);
+    }
+    await write(db, "meta", "seeded", true);
+    return;
+  }
+  for (const alert of alerts) {
+    if (!alert.id || (await read(db, "seen", alert.id))) continue;
+    await write(db, "seen", alert.id, true);
+    const title = `${alert.action || "Plan"} ${alert.instrument_id || ""}`.trim();
+    const body = `Appeared ${alert.appeared_label || ""}. Entry ${alert.entry}  SL ${alert.stop}${percent(alert.stop, alert.entry)}  TP1 ${alert.tp1}${percent(alert.tp1, alert.entry)}  TP2 ${alert.tp2}${percent(alert.tp2, alert.entry)}  TP3 ${alert.tp3}${percent(alert.tp3, alert.entry)}`;
+    await self.registration.showNotification(title, {
+      body,
+      tag: alert.id,
+      renotify: true,
+      data: { url: "/" },
+    });
+  }
+}
+
+self.addEventListener("periodicsync", (event) => {
+  if (event.tag === "signal-check") event.waitUntil(checkSignals());
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "check") event.waitUntil(checkSignals());
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(self.clients.openWindow(event.notification.data && event.notification.data.url ? event.notification.data.url : "/"));
+});

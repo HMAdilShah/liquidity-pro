@@ -104,6 +104,13 @@ class RemoteView extends StatelessWidget {
   }
 }
 
+String percentFrom(Object? level, Object? entry) {
+  if (level is! num || entry is! num || entry == 0) return '—';
+  final value = (level - entry) / entry * 100;
+  final sign = value > 0 ? '+' : '';
+  return '$sign${value.toStringAsFixed(2)}%';
+}
+
 String pretty(Object? value) {
   if (value == null) return '—';
   if (value is num) {

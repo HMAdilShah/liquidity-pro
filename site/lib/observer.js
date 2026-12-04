@@ -24,6 +24,10 @@ export async function handle(request) {
     if (api[0] === "observer") return json(await board());
     if (api[0] === "charts" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15"));
     if (api[0] === "scanner") return json(await scanner());
+    if (request.method === "POST" && api[0] === "backtests") {
+      const body = await request.json().catch(() => ({}));
+      return json(await runBacktest(body || {}));
+    }
     return json({ detail: "Not found" }, 404);
   } catch (error) {
     return json({ detail: "The public prices could not be read.", orders_sent: false }, 502);
@@ -81,7 +85,7 @@ async function alerts() {
   const notices = view.rows
     .filter((row) => row.entry != null && row.stop != null)
     .map((row) => ({
-      id: `${row.instrument_id}:${row.action}:${row.candle_time}`,
+      id: `${row.instrument_id}:${row.action}:${row.setup_time || row.candle_time}`,
       type: `signal_${String(row.action).toLowerCase()}`,
       instrument_id: row.instrument_id,
       action: row.action,
@@ -91,9 +95,9 @@ async function alerts() {
       tp1: row.tp1,
       tp2: row.tp2,
       tp3: row.tp3,
-      appeared_at: row.candle_time,
-      appeared_pkt: row.candle_pkt,
-      appeared_label: row.candle_label,
+      appeared_at: row.setup_time || row.candle_time,
+      appeared_pkt: row.signal_pkt,
+      appeared_label: row.signal_label,
       signal_label: row.candle_label,
       data_status: row.data_status,
       created_at: row.candle_time,
@@ -126,7 +130,13 @@ async function chart(id, timeframe) {
     instruction: decision.plan,
     quote,
     candles: shown.map((bar) => ({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close, volume: bar.volume })),
-    decision,
+    decision: {
+      ...decision,
+      liquidity: [],
+      fvgs: [],
+      order_blocks: [],
+      markers: [],
+    },
   };
 }
 
@@ -151,6 +161,9 @@ async function rowFor(id) {
     candle_time: decision.data_timestamp,
     candle_pkt: decision.signal_pkt,
     candle_label: decision.signal_label,
+    setup_time: decision.setup_time,
+    signal_pkt: decision.signal_pkt,
+    signal_label: decision.signal_label,
     price: loaded.price,
     quote_status: loaded.status,
     vendor_symbol: FEEDS[id].vendor,
@@ -254,7 +267,7 @@ function plan(bars) {
   for (let index = 5; index < closed.length; index += 1) {
     const bar = closed[index];
     for (const pool of pools) {
-      if (pool.index >= index) continue;
+      if (pool.index >= index || index - pool.index > 48) continue;
       if (pool.side === "BSL" && bar.high > pool.price && bar.close < pool.price) {
         setup = { direction: "bearish", pool: pool.price, extreme: bar.high, index, time: bar.time };
       }
@@ -263,7 +276,7 @@ function plan(bars) {
       }
     }
   }
-  if (!setup) return { ...empty, data_timestamp: last.time, ...times(last.time) };
+  if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, ...times(last.time) };
   const buffer = Math.max(atr * 0.1, tick(last.close));
   const entry = setup.pool;
   const stop = setup.direction === "bullish" ? setup.extreme - buffer : setup.extreme + buffer;
@@ -308,7 +321,104 @@ function plan(bars) {
     fvgs: [],
     order_blocks: [],
     plan: text,
-    ...times(last.time),
+    setup_time: setup.time,
+    ...times(setup.time),
+  };
+}
+
+async function runBacktest(body) {
+  const id = body && body.instrument_id;
+  if (!Object.hasOwn(FEEDS, id)) {
+    return {
+      instrument_id: id || null,
+      data_status: "unavailable",
+      metrics: { total_trades: 0, closed_trades: 0, win_rate: null, expectancy: null, net_profit: null, max_drawdown_fraction: null, ratio_note: "That symbol is not on the observer." },
+      trades: [],
+      warnings: ["Choose one of the watched symbols."],
+      assumptions: ["No order is sent."],
+    };
+  }
+  const loaded = await load(id);
+  const bars = loaded.bars;
+  const spread = Number(body.spread);
+  const slippage = Number(body.slippage);
+  const cost = (Number.isFinite(spread) ? Math.abs(spread) : 0) + (Number.isFinite(slippage) ? Math.abs(slippage) : 0);
+  const trades = [];
+  let open = null;
+  for (let index = 20; index < bars.length; index += 1) {
+    const window = bars.slice(0, index + 1);
+    const bar = window[window.length - 1];
+    if (open) {
+      const long = open.direction === "bullish";
+      const stopHit = long ? bar.low <= open.stop : bar.high >= open.stop;
+      const targetHit = open.target == null ? false : long ? bar.high >= open.target : bar.low <= open.target;
+      if (stopHit || targetHit) {
+        const exit = stopHit ? open.stop : open.target;
+        const raw = long ? exit - open.entry : open.entry - exit;
+        trades.push({
+          direction: long ? "long" : "short",
+          strategy_entry: open.entry,
+          stop: open.stop,
+          target: open.target,
+          status: stopHit ? "stopped" : "target",
+          pnl: raw - cost,
+          percent: open.entry ? ((long ? exit - open.entry : open.entry - exit) / open.entry) * 100 : null,
+        });
+        open = null;
+      }
+    }
+    if (open) continue;
+    const decision = plan(window.concat([{ ...bar }]));
+    const sweptNow = decision.setup_time === bar.time && decision.entry != null && decision.stop != null && decision.tp1 != null;
+    if (!sweptNow) continue;
+    open = { direction: decision.levels && decision.levels.status ? (decision.entry < decision.stop ? "bearish" : "bullish") : "bullish", entry: decision.entry, stop: decision.stop, target: decision.tp1 };
+    open.direction = decision.stop < decision.entry ? "bullish" : "bearish";
+  }
+  if (open) {
+    trades.push({
+      direction: open.direction === "bullish" ? "long" : "short",
+      strategy_entry: open.entry,
+      stop: open.stop,
+      target: open.target,
+      status: "open",
+      pnl: null,
+      percent: null,
+    });
+  }
+  const closed = trades.filter((trade) => trade.pnl != null);
+  const wins = closed.filter((trade) => trade.pnl > 0);
+  let equity = 0;
+  let peak = 0;
+  let maxDrop = 0;
+  for (const trade of closed) {
+    equity += trade.pnl;
+    peak = Math.max(peak, equity);
+    maxDrop = Math.max(maxDrop, peak - equity);
+  }
+  const winRate = closed.length ? wins.length / closed.length : null;
+  return {
+    instrument_id: id,
+    timeframe: body.timeframe || "M15",
+    data_status: loaded.status,
+    source: "yahoo_finance",
+    orders_sent: false,
+    metrics: {
+      total_trades: trades.length,
+      closed_trades: closed.length,
+      win_rate: winRate,
+      expectancy: closed.length ? equity / closed.length : null,
+      net_profit: closed.length ? equity : null,
+      max_drawdown_fraction: peak > 0 ? maxDrop / peak : equity < 0 ? 1 : 0,
+      ratio_note: "Win rate is closed targets divided by closed trades. A result on public prices is not a promise of profit.",
+    },
+    trades: trades.slice(-8).reverse(),
+    warnings: loaded.status === "unavailable" ? ["The public prices could not be read."] : [],
+    assumptions: [
+      "Prices are Yahoo Finance, not an Exness quote.",
+      "Each trade uses the sweep plan: entry at the swept level, stop beyond the wick, and the first target.",
+      "If one candle touches both the stop and the target, the stop is filled.",
+      "No order is sent.",
+    ],
   };
 }
 

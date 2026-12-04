@@ -36,9 +36,40 @@
 </head>
 <body>
   <script>
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistrations().then(function (registrations) {
-        registrations.forEach(function (registration) { registration.unregister(); });
+    window.liquidityAlerts = {
+      permission: function () {
+        return ("Notification" in window) ? Notification.permission : "unsupported";
+      },
+      enable: async function () {
+        if (!("Notification" in window) || !("serviceWorker" in navigator)) return "unsupported";
+        var permission = await Notification.requestPermission();
+        var registration = await navigator.serviceWorker.ready;
+        if (permission === "granted" && registration.periodicSync) {
+          try {
+            await registration.periodicSync.register("signal-check", { minInterval: 15 * 60 * 1000 });
+          } catch (error) {}
+        }
+        if (permission === "granted") {
+          registration.showNotification("LiquidityPro alerts are on", {
+            body: "A new signal, with its stop and targets, is delivered even when this tab is closed.",
+            tag: "liquiditypro-enabled"
+          });
+        }
+        if (registration.active) registration.active.postMessage({ type: "check" });
+        return permission;
+      },
+      ping: function () {
+        if (!("serviceWorker" in navigator)) return;
+        var controller = navigator.serviceWorker.controller;
+        if (controller) controller.postMessage({ type: "check" });
+        else navigator.serviceWorker.ready.then(function (registration) {
+          if (registration.active) registration.active.postMessage({ type: "check" });
+        });
+      }
+    };
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", function () {
+        navigator.serviceWorker.register("sw.js").catch(function () {});
       });
     }
   </script>
