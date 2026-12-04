@@ -259,6 +259,8 @@ process.stdout.write(await res.text());
 
 @router.get("/observer")
 def get_observer(style: str = "liquidity", trail: str = "1", db: Session = Depends(get_db)) -> dict:
+    if style == "all":
+        return _js_desk(f"/api/observer?style=all&trail={trail}")
     if style in {"price", "swing"}:
         return _js_desk(f"/api/observer?style={style}&trail={trail}")
     return observer_board(db)

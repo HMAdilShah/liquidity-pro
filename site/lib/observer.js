@@ -1,37 +1,52 @@
+function listed(vendor, name) {
+  return { vendor, note: `Exness lists ${name}. This figure is a Yahoo Finance price, not the Exness quote.` };
+}
+
 const FEEDS = {
-  XAUUSD247: { vendor: "PAXG-USD", note: "24/7 gold. Pax Gold on Yahoo Finance, which keeps printing through the weekend. This is not the broker's XAUUSD247 quote." },
-  XAUUSD: { vendor: "GC=F", note: "COMEX gold futures via Yahoo Finance. The session closes over the weekend. Not an Exness spot quote." },
-  XAGUSD: { vendor: "SI=F", note: "COMEX silver futures via Yahoo Finance. Not an Exness spot quote." },
-  XCUUSD: { vendor: "HG=F", note: "COMEX copper futures via Yahoo Finance. Not an Exness spot quote." },
-  EURUSD: { vendor: "EURUSD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  GBPUSD: { vendor: "GBPUSD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  USDJPY: { vendor: "USDJPY=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  AUDUSD: { vendor: "AUDUSD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  NZDUSD: { vendor: "NZDUSD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  USDCAD: { vendor: "USDCAD=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  USDCHF: { vendor: "USDCHF=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  EURGBP: { vendor: "EURGBP=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  EURJPY: { vendor: "EURJPY=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  GBPJPY: { vendor: "GBPJPY=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  AUDJPY: { vendor: "AUDJPY=X", note: "Yahoo Finance currency rate. Not an Exness tradable quote." },
-  BTCUSD: { vendor: "BTC-USD", note: "Yahoo Finance BTC-USD. Not an Exness crypto CFD." },
-  ETHUSD: { vendor: "ETH-USD", note: "Yahoo Finance ETH-USD. Not an Exness crypto CFD." },
-  SOLUSD: { vendor: "SOL-USD", note: "Yahoo Finance SOL-USD. Not an Exness crypto CFD." },
-  XRPUSD: { vendor: "XRP-USD", note: "Yahoo Finance XRP-USD. Not an Exness crypto CFD." },
-  USOIL: { vendor: "CL=F", note: "NYMEX crude futures via Yahoo Finance. Not an Exness USOIL quote." },
-  UKOIL: { vendor: "BZ=F", note: "Brent crude futures via Yahoo Finance. Not an Exness UKOIL quote." },
-  US500: { vendor: "^GSPC", note: "S&P 500 index via Yahoo Finance. Not an Exness US500 CFD." },
-  US100: { vendor: "^NDX", note: "Nasdaq 100 index via Yahoo Finance. Not an Exness US100 CFD." },
-  US30: { vendor: "^DJI", note: "Dow Jones index via Yahoo Finance. Not an Exness US30 CFD." },
-  DE40: { vendor: "^GDAXI", note: "DAX index via Yahoo Finance. Not an Exness DE40 CFD." },
-  UK100: { vendor: "^FTSE", note: "FTSE 100 index via Yahoo Finance. Not an Exness UK100 CFD." },
-  NVDA: { vendor: "NVDA", note: "NVIDIA share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends." },
-  TSLA: { vendor: "TSLA", note: "Tesla share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends." },
-  INTC: { vendor: "INTC", note: "Intel share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends." },
-  META: { vendor: "META", note: "Meta share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends." },
-  GOOGL: { vendor: "GOOGL", note: "Alphabet share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends." },
-  AMD: { vendor: "AMD", note: "AMD share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends." },
-  AMZN: { vendor: "AMZN", note: "Amazon share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends." },
+  XAUUSD: listed("GC=F", "XAUUSD gold"),
+  XAUUSD247: { vendor: "PAXG-USD", note: "Exness lists XAUUSD247 for weekend gold. This series is Pax Gold on Yahoo Finance, not the Exness quote." },
+  XAGUSD: listed("SI=F", "XAGUSD silver"),
+  XPTUSD: listed("PL=F", "XPTUSD platinum"),
+  EURUSD: listed("EURUSD=X", "EURUSD"),
+  GBPUSD: listed("GBPUSD=X", "GBPUSD"),
+  USDJPY: listed("USDJPY=X", "USDJPY"),
+  USDCHF: listed("USDCHF=X", "USDCHF"),
+  USDCAD: listed("USDCAD=X", "USDCAD"),
+  AUDUSD: listed("AUDUSD=X", "AUDUSD"),
+  NZDUSD: listed("NZDUSD=X", "NZDUSD"),
+  EURGBP: listed("EURGBP=X", "EURGBP"),
+  EURJPY: listed("EURJPY=X", "EURJPY"),
+  EURCHF: listed("EURCHF=X", "EURCHF"),
+  EURAUD: listed("EURAUD=X", "EURAUD"),
+  EURCAD: listed("EURCAD=X", "EURCAD"),
+  EURNZD: listed("EURNZD=X", "EURNZD"),
+  GBPJPY: listed("GBPJPY=X", "GBPJPY"),
+  GBPCHF: listed("GBPCHF=X", "GBPCHF"),
+  GBPAUD: listed("GBPAUD=X", "GBPAUD"),
+  GBPCAD: listed("GBPCAD=X", "GBPCAD"),
+  AUDJPY: listed("AUDJPY=X", "AUDJPY"),
+  AUDNZD: listed("AUDNZD=X", "AUDNZD"),
+  AUDCAD: listed("AUDCAD=X", "AUDCAD"),
+  NZDJPY: listed("NZDJPY=X", "NZDJPY"),
+  CADJPY: listed("CADJPY=X", "CADJPY"),
+  CHFJPY: listed("CHFJPY=X", "CHFJPY"),
+  BTCUSD: listed("BTC-USD", "BTCUSD"),
+  ETHUSD: listed("ETH-USD", "ETHUSD"),
+  LTCUSD: listed("LTC-USD", "LTCUSD"),
+  XRPUSD: listed("XRP-USD", "XRPUSD"),
+  BCHUSD: listed("BCH-USD", "BCHUSD"),
+  ADAUSD: listed("ADA-USD", "ADAUSD"),
+  USOIL: listed("CL=F", "USOIL"),
+  UKOIL: listed("BZ=F", "UKOIL"),
+  XNGUSD: listed("NG=F", "XNGUSD"),
+  US30: listed("^DJI", "US30"),
+  US500: listed("^GSPC", "US500"),
+  USTEC: listed("^NDX", "USTEC, the Nasdaq-100"),
+  UK100: listed("^FTSE", "UK100"),
+  DE40: listed("^GDAXI", "DE40"),
+  JP225: listed("^N225", "JP225"),
+  FR40: listed("^FCHI", "FR40"),
+  AU200: listed("^AXJO", "AU200"),
 };
 
 const HEADERS = { "cache-control": "no-store" };
@@ -43,7 +58,9 @@ export async function handle(request) {
   try {
     if (api[0] === "health") return json({ status: "ok", service: "liquiditypro", automated_execution: false, orders_sent: false });
     const trail = url.searchParams.get("trail") !== "0";
-    const style = deskStyle(url.searchParams.get("style"));
+    const requested = url.searchParams.get("style");
+    if (requested === "all" && api[0] === "observer" && !api[1]) return json(await orderBoard(trail));
+    const style = deskStyle(requested);
     if (api[0] === "dashboard") return json(await dashboard(trail));
     if (api[0] === "alerts") return json(await alerts(trail));
     if (api[0] === "observer" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail, style));
@@ -91,7 +108,12 @@ const DESK = {
 async function board(trail = true, style = "liquidity") {
   const ids = Object.keys(FEEDS);
   const rows = await mapPool(ids, 6, (id) => rowFor(id, trail, style));
-  rows.sort((a, b) => rank(b) - rank(a) || weekendBias(b) - weekendBias(a) || a.instrument_id.localeCompare(b.instrument_id));
+  const pin = ["XAUUSD", "XAUUSD247", "XAGUSD", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY", "USOIL", "US30", "USTEC", "US500"];
+  const pinRank = (id) => {
+    const index = pin.indexOf(id);
+    return index === -1 ? pin.length : index;
+  };
+  rows.sort((a, b) => pinRank(a.instrument_id) - pinRank(b.instrument_id) || rank(b) - rank(a) || weekendBias(b) - weekendBias(a) || a.instrument_id.localeCompare(b.instrument_id));
   const ready = rows.filter((row) => (row.action === "BUY" || row.action === "SELL") && row.fresh);
   const follow = ready[0] ? { ...ready[0], headline: `Follow ${ready[0].action} ${ready[0].instrument_id}` } : null;
   const marked = rows.filter((row) => row.entry != null && row.stop != null);
@@ -111,6 +133,34 @@ async function board(trail = true, style = "liquidity") {
     ready,
     rows,
     record: sumRecords(rows),
+  };
+}
+
+async function orderBoard(trail = true) {
+  const ids = Object.keys(FEEDS);
+  const loaded = await mapPool(ids, 6, async (id) => ({ id, ...(await load(id)) }));
+  const trades = [];
+  for (const item of loaded) {
+    for (const style of ["liquidity", "price", "swing"]) {
+      const row = rowFromLoaded(item.id, item, trail, style);
+      const update = row.manage_stage === "aim_be" || row.manage_stage === "aim_tp3";
+      if (row.order_valid || update) trades.push(row);
+    }
+  }
+  trades.sort((a, b) => (b.win_rate ?? -1) - (a.win_rate ?? -1) || String(a.instrument_id).localeCompare(String(b.instrument_id)));
+  return {
+    manual: true,
+    orders_sent: false,
+    style: "all",
+    style_label: "All desks",
+    title: "Open orders",
+    instruction: "A trade leaves this list when its time is out. The highest win rate is first.",
+    weekend: isWeekend(),
+    trail,
+    qualified: trades.length,
+    trades,
+    rows: trades,
+    record: sumRecords(trades),
   };
 }
 
@@ -199,11 +249,11 @@ async function chart(id, timeframe, trail = true, style = "liquidity") {
   };
 }
 
-async function rowFor(id, trail = true, style = "liquidity") {
-  const loaded = await load(id);
+function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
   const decision = trailPlan(planFor(loaded.bars, style), loaded.bars, trail);
   const fresh = loaded.status === "live" || loaded.status === "delayed";
   const action = fresh || decision.action === "NO_TRADE" || decision.action === "WAITING_FOR_CONFIRMATION" ? decision.action : "WAITING_FOR_CONFIRMATION";
+  const record = trackRecord(loaded.bars, trail, style);
   return {
     instrument_id: id,
     display_name: id,
@@ -231,16 +281,23 @@ async function rowFor(id, trail = true, style = "liquidity") {
     age_seconds: loaded.ageSeconds,
     note: FEEDS[id].note,
     fresh,
+    style,
+    style_label: (DESK[style] || DESK.liquidity).label,
+    win_rate: record.win_rate,
     order_valid: Boolean(decision.order_valid) && fresh && (action === "BUY" || action === "SELL"),
     manage_stage: decision.manage_stage || "none",
     manage_stop: decision.manage_stop ?? decision.stop,
     manage_aim: decision.manage_aim ?? decision.tp1,
     original_stop: decision.original_stop ?? decision.stop,
     plan: fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`,
-    record: trackRecord(loaded.bars, trail, style),
+    record,
     trail: decision.trail || null,
     orders_sent: false,
   };
+}
+
+async function rowFor(id, trail = true, style = "liquidity") {
+  return rowFromLoaded(id, await load(id), trail, style);
 }
 
 function sumRecords(rows) {
@@ -590,23 +647,42 @@ function packSetup(setup, pools, atr, closed, last, recent, text) {
   };
 }
 
+function holdPrices(open) {
+  const origin = open.originalStop ?? open.stop;
+  const risk = Math.abs(open.entry - origin);
+  const long = open.direction === "bullish";
+  return {
+    origin,
+    be: long ? open.entry + risk * 0.1 : open.entry - risk * 0.1,
+    hold: long ? open.entry + risk * 0.55 : open.entry - risk * 0.55,
+  };
+}
+
 function progress(open, bar, trail) {
   const long = open.direction === "bullish";
   const stopHit = long ? bar.low <= open.stop : bar.high >= open.stop;
   const reached = (price) => price != null && isFinite(price) && (long ? bar.high >= price : bar.low <= price);
+  const closedBeyond = (price) => price != null && isFinite(price) && (long ? bar.close >= price : bar.close <= price);
+  const levels = holdPrices(open);
   if (stopHit) return { done: "sl" };
   if (reached(open.tp3)) return { done: "tp3" };
-  if (trail && reached(open.tp2) && open.tp3 != null && open.stop !== open.tp1) {
+  if (!trail) {
+    if (reached(open.tp2)) return { done: "tp2" };
+    if (reached(open.tp1)) return { done: "tp1" };
+    return { done: null };
+  }
+  const stillOriginal = Math.abs(open.stop - levels.origin) <= tick(open.entry);
+  if (closedBeyond(open.tp2) && open.tp3 != null && open.tp1 != null && Math.abs(open.stop - open.tp1) > tick(open.entry)) {
     open.stop = open.tp1;
-    return { done: null, trail: "TP2 is hit. Stop moved to TP1 so the trade can aim at TP3." };
+    return { done: null, trail: "Price closed beyond TP2. Move the stop to TP1." };
   }
-  if (trail && reached(open.tp1) && open.tp2 != null && open.stop !== open.entry && open.stop !== open.tp1) {
-    open.stop = open.entry;
-    return { done: null, trail: "TP1 is hit. Stop moved to entry so the trade can aim at TP2 and TP3." };
+  if (stillOriginal && (closedBeyond(open.tp1) || closedBeyond(levels.hold))) {
+    open.stop = levels.be;
+    const why = closedBeyond(open.tp1)
+      ? "Price closed beyond TP1."
+      : "Price closed past the level that should hold. It is less likely to come back through entry.";
+    return { done: null, trail: `${why} Move the stop to break even. That stop is in profit, so it is stronger than the first stop.` };
   }
-  if (!trail && reached(open.tp2)) return { done: "tp2" };
-  if (!trail && reached(open.tp1)) return { done: "tp1" };
-  if (trail && reached(open.tp1) && open.tp2 == null) return { done: "tp1" };
   return { done: null };
 }
 
@@ -625,6 +701,7 @@ function trailPlan(decision, bars, trail) {
     tp1: decision.tp1,
     tp2: decision.tp2,
     tp3: decision.tp3,
+    originalStop: decision.stop,
   };
   const original = decision.stop;
   let note = null;
@@ -634,7 +711,7 @@ function trailPlan(decision, bars, trail) {
     const step = progress(open, bars[index], trail);
     if (step.trail) {
       note = step.trail;
-      stage = open.stop === open.tp1 ? "aim_tp3" : "aim_tp2";
+      stage = open.tp1 != null && Math.abs(open.stop - open.tp1) <= tick(open.entry) ? "aim_tp3" : "aim_be";
     }
     if (step.done) {
       const finished = step.done === "sl" ? "This plan already hit its stop." : `This plan already reached ${step.done.toUpperCase()}.`;
@@ -662,7 +739,7 @@ function trailPlan(decision, bars, trail) {
     trail: note,
     manage_stage: stage,
     manage_stop: open.stop,
-    manage_aim: stage === "aim_tp3" ? decision.tp3 : stage === "aim_tp2" ? decision.tp2 : decision.tp1,
+    manage_aim: stage === "aim_tp3" ? decision.tp3 : decision.tp2 || decision.tp1,
     original_stop: original,
     levels: { ...decision.levels, stop: original, original_stop: original },
   };
@@ -720,6 +797,7 @@ function collectTrades(bars, trail = true, style = "liquidity") {
       tp3: decision.tp3,
       time: bar.time,
       furthest: null,
+      originalStop: decision.stop,
     };
   }
   return { trades, open };
@@ -727,14 +805,22 @@ function collectTrades(bars, trail = true, style = "liquidity") {
 
 function trackRecord(bars, trail = true, style = "liquidity") {
   const resolved = collectTrades(bars, trail, style);
-  const record = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: resolved.open ? 1 : 0 };
+  const record = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: resolved.open ? 1 : 0, win_rate: null };
+  let closedCount = 0;
+  let wins = 0;
   for (const trade of resolved.trades) {
+    const percent = outcomePercent(trade);
+    if (percent != null) {
+      closedCount += 1;
+      if (percent > 0) wins += 1;
+    }
     if (trade.sawTp1) {
       record.tp += 1;
       const key = trade.furthest || "tp1";
       if (record[key] != null) record[key] += 1;
     } else if (trade.status === "sl") record.sl += 1;
   }
+  record.win_rate = closedCount ? wins / closedCount : null;
   return record;
 }
 

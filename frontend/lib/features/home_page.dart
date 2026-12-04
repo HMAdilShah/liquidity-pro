@@ -22,6 +22,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? _board;
+  List<Map<String, dynamic>> _orders = const [];
   Map<String, dynamic>? _chart;
   Map<String, dynamic>? _backtest;
   String? _selected;
@@ -72,9 +73,11 @@ class _HomePageState extends State<HomePage> {
     try {
       final trail = _trail ? '1' : '0';
       final board = await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
+      final orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
       final rows = _rows(board);
-      _noticeReady(rows);
-      _dropExpired(rows);
+      final tradeRows = _rows(orders);
+      _noticeReady(tradeRows);
+      _dropExpired(tradeRows);
       final follow = board['follow'];
       final drawn = board['drawn'];
       final preferred = _selected ??
@@ -88,6 +91,7 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
       setState(() {
         _board = board;
+        _orders = tradeRows;
         _selected = preferred;
         _chart = chart;
         _error = null;
@@ -173,12 +177,7 @@ class _HomePageState extends State<HomePage> {
     }
     final decoded = jsonDecode(raw);
     if (decoded is Map) {
-      final next = decoded.map((key, value) => MapEntry(key.toString(), value.toString()));
-      _todoStatus = next;
-      if (_board != null) {
-        final keep = _rows(_board).where(_showInList).map(_tradeId).toSet();
-        next.removeWhere((id, _) => !keep.contains(id));
-      }
+      _todoStatus = decoded.map((key, value) => MapEntry(key.toString(), value.toString()));
       setState(() {});
     }
     _prefsHold = prefs;
@@ -197,24 +196,31 @@ class _HomePageState extends State<HomePage> {
     if (row['manage_stage'] == 'closed') return false;
     if (row['entry'] == null || row['stop'] == null) return false;
     final status = _todoStatus[_tradeId(row)] ?? 'open';
-    if (status == 'placed' || status == 'tp1' || status == 'tp2') return true;
+    if (status != 'open') return _needsUpdate(row);
     return _orderStillValid(row);
   }
 
   bool _needsUpdate(Map<String, dynamic> row) {
     final status = _todoStatus[_tradeId(row)] ?? 'open';
     final stage = row['manage_stage']?.toString();
-    if (status == 'open') return false;
-    if (stage == 'aim_tp2' && status == 'placed') return true;
-    if (stage == 'aim_tp3' && (status == 'placed' || status == 'tp1')) return true;
+    if (status == 'open' || status == 'tp2') return false;
+    if (stage == 'aim_be' && status == 'placed') return true;
+    if (stage == 'aim_tp3' && status != 'tp2') return true;
     return false;
   }
 
   void _dropExpired(List<Map<String, dynamic>> rows) {
-    final keep = rows.where(_showInList).map(_tradeId).toSet();
-    final before = _todoStatus.length;
-    _todoStatus.removeWhere((id, _) => !keep.contains(id));
-    if (before != _todoStatus.length) {
+    final byId = {for (final row in rows) _tradeId(row): row};
+    final remove = <String>[];
+    for (final entry in _todoStatus.entries) {
+      final row = byId[entry.key];
+      if (row != null && row['manage_stage'] == 'closed') remove.add(entry.key);
+      if (row == null && entry.value == 'open') remove.add(entry.key);
+    }
+    for (final id in remove) {
+      _todoStatus.remove(id);
+    }
+    if (remove.isNotEmpty) {
       _prefsHold?.setString('trade-todo', jsonEncode(_todoStatus));
     }
   }
@@ -284,7 +290,7 @@ class _HomePageState extends State<HomePage> {
           return ListView(
             children: [
               _alertBanner(),
-              _todoList(rows),
+              _todoList(_orders),
               const SizedBox(height: 12),
               pairs,
               const SizedBox(height: 12),
@@ -315,7 +321,7 @@ class _HomePageState extends State<HomePage> {
               width: 400,
               child: ListView(
                 children: [
-                  _todoList(rows),
+                  _todoList(_orders),
                   const SizedBox(height: 12),
                   tools,
                 ],
@@ -469,18 +475,21 @@ class _HomePageState extends State<HomePage> {
   Widget _todoList(List<Map<String, dynamic>> rows) {
     final available = rows.where(_showInList).toList();
     available.sort((a, b) {
-      final rankA = _needsUpdate(a) ? 0 : (_todoStatus[_tradeId(a)] ?? 'open') == 'open' ? 2 : 1;
-      final rankB = _needsUpdate(b) ? 0 : (_todoStatus[_tradeId(b)] ?? 'open') == 'open' ? 2 : 1;
-      return rankA.compareTo(rankB);
+      final updateA = _needsUpdate(a) ? 0 : 1;
+      final updateB = _needsUpdate(b) ? 0 : 1;
+      if (updateA != updateB) return updateA.compareTo(updateB);
+      final winA = a['win_rate'] is num ? a['win_rate'] as num : -1;
+      final winB = b['win_rate'] is num ? b['win_rate'] as num : -1;
+      return winB.compareTo(winA);
     });
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text('Place from here', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
-        const Text('Tap a price to copy it. Mark Placed, and a trade that needs a new stop moves to the top.'),
+        const Text('Highest win rate first. A trade leaves once its time is out, and comes back here only when the stop should move.'),
         const SizedBox(height: 8),
-        if (available.isEmpty) const Panel(child: Text('No order is ready to copy. A placed order stays until its stop needs an update or the plan is finished.')),
+        if (available.isEmpty) const Panel(child: Text('No order is still inside its time. A placed order returns here when break even or the next stop is ready.')),
         for (final row in available) _todoCard(row),
       ],
     );
@@ -493,7 +502,7 @@ class _HomePageState extends State<HomePage> {
     final stage = row['manage_stage']?.toString();
     final updateStop = row['manage_stop'] ?? row['stop'];
     final updateAim = row['manage_aim'] ?? row['tp2'];
-    final updateTitle = stage == 'aim_tp3' ? 'Move the stop to TP1' : 'Move the stop to entry';
+    final updateTitle = stage == 'aim_tp3' ? 'Move the stop to TP1' : 'Move the stop to break even';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Panel(
@@ -503,7 +512,13 @@ class _HomePageState extends State<HomePage> {
             Row(
               children: [
                 Expanded(
-                  child: Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}', style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12)),
+                      Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ],
+                  ),
                 ),
                 if (needs) const Text('Update', style: TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700)),
               ],
@@ -529,7 +544,7 @@ class _HomePageState extends State<HomePage> {
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton(
-                        onPressed: () => _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'tp1'),
+                        onPressed: () => _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'be'),
                         child: const Text('SL updated'),
                       ),
                     ),
@@ -600,7 +615,21 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  String _winLabel(Map<String, dynamic> row) {
+    final value = row['win_rate'];
+    if (value is! num) return 'Win rate —';
+    return 'Win rate ${(value * 100).toStringAsFixed(0)}%';
+  }
+
   Widget _pairGrid(List<Map<String, dynamic>> rows, bool wide) {
+    const pin = ['XAUUSD', 'XAUUSD247', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USOIL', 'US30', 'USTEC', 'US500'];
+    rows = [...rows]..sort((a, b) {
+      int place(Map<String, dynamic> row) {
+        final index = pin.indexOf(row['instrument_id']?.toString() ?? '');
+        return index < 0 ? pin.length : index;
+      }
+      return place(a).compareTo(place(b));
+    });
     final ready = rows.where((row) => row['action'] == 'BUY' || row['action'] == 'SELL').length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

@@ -46,7 +46,9 @@ def test_observer_draws_a_manual_signal_and_sends_no_order(client):
     assert drawn["decision"]["levels"]["stop"] is not None
     assert drawn["decision"]["levels"]["tp1"] is not None
     assert drawn["candles"]
-    assert any(row["instrument_id"] == "NVDA" for row in body["rows"])
+    assert any(row["instrument_id"] == "XAGUSD" for row in body["rows"])
+    assert any(row["instrument_id"] == "BTCUSD" for row in body["rows"])
+    assert all(row["instrument_id"] != "NVDA" for row in body["rows"])
     missing = client.get("/api/observer/NOSUCH")
     assert missing.status_code == 404
 
