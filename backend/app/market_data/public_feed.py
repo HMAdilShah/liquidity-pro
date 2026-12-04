@@ -35,6 +35,13 @@ FEEDS = {
     "US30": {"vendor_symbol": "^DJI", "note": "Dow Jones index via Yahoo Finance. Not an Exness US30 CFD."},
     "DE40": {"vendor_symbol": "^GDAXI", "note": "DAX index via Yahoo Finance. Not an Exness DE40 CFD."},
     "UK100": {"vendor_symbol": "^FTSE", "note": "FTSE 100 index via Yahoo Finance. Not an Exness UK100 CFD."},
+    "NVDA": {"vendor_symbol": "NVDA", "note": "NVIDIA share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends."},
+    "TSLA": {"vendor_symbol": "TSLA", "note": "Tesla share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends."},
+    "INTC": {"vendor_symbol": "INTC", "note": "Intel share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends."},
+    "META": {"vendor_symbol": "META", "note": "Meta share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends."},
+    "GOOGL": {"vendor_symbol": "GOOGL", "note": "Alphabet share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends."},
+    "AMD": {"vendor_symbol": "AMD", "note": "AMD share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends."},
+    "AMZN": {"vendor_symbol": "AMZN", "note": "Amazon share price via Yahoo Finance. Not an Exness stock CFD. The cash session is closed on weekends."},
 }
 
 SOURCE = "yahoo_finance"
