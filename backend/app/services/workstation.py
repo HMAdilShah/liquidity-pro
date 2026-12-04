@@ -235,7 +235,7 @@ def _plan(payload: dict, fresh: bool) -> str:
     elif action == "SELL":
         text = "Manual sell. The entry, stop, and targets are drawn. Place the order yourself."
     elif action == "WAITING_FOR_CONFIRMATION":
-        text = "The plan is forming. Wait for the chart to print a buy or sell before you enter."
+        text = "The plan is forming. Entry, SL, and targets are drawn. Wait for a buy or sell before you enter."
     else:
         reasons = payload.get("rejection_reasons") or []
         text = reasons[0].get("message") if reasons else "No trade. Nothing is drawn as an entry."
@@ -282,6 +282,19 @@ def observer_board(db: Session) -> dict:
     ready = [row for row in rows if row["action"] in {"BUY", "SELL"} and row["fresh"]]
     ready.sort(key=lambda item: item.get("score") or -1, reverse=True)
     follow = None if not ready else {**ready[0], "headline": f"Follow {ready[0]['action']} {ready[0]['instrument_id']}"}
+    marked = [row for row in rows if row.get("entry") is not None and row.get("stop") is not None]
+    marked.sort(
+        key=lambda item: (
+            {"BUY": 3, "SELL": 3, "WAITING_FOR_CONFIRMATION": 2}.get(item["action"], 0),
+            1 if item.get("tp1") is not None else 0,
+            1 if item.get("fresh") else 0,
+            item.get("score") or -1,
+        ),
+        reverse=True,
+    )
+    drawn = None if not marked else {**marked[0], "headline": marked[0].get("headline") or f"{marked[0]['instrument_id']} plan"}
+    if follow is not None:
+        drawn = follow
     feed = TAPE.summary()
     return {
         "manual": True,
@@ -292,6 +305,7 @@ def observer_board(db: Session) -> dict:
         "feed_source": feed.get("source"),
         "qualified": len(ready),
         "follow": follow,
+        "drawn": drawn,
         "ready": ready,
         "rows": rows,
     }
@@ -689,6 +703,7 @@ def dashboard(db: Session, runtime: dict) -> dict:
         "orders_sent": False,
         "qualified": board["qualified"],
         "follow": board["follow"],
+        "drawn": board["drawn"],
         "ready": board["ready"],
         "instruction": board["instruction"],
         "macro": upcoming,

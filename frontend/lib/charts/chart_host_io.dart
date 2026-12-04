@@ -71,20 +71,25 @@ class _CandlePainter extends CustomPainter {
       final height = math.max(1.0, (yOf(open) - yOf(close)).abs());
       canvas.drawRect(Rect.fromLTWH(x - bodyWidth / 2, top, bodyWidth, height), Paint()..color = paint.color);
     }
-    void level(String key, Color color) {
-      final value = levels[key];
+    void level(String key, Color color, String label) {
+      final value = levels[key] ?? decision[key == 'stop' ? 'stop' : key];
       if (value is! num) return;
       final y = yOf(value.toDouble());
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), Paint()..color = color..strokeWidth = 1);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), Paint()..color = color..strokeWidth = key == 'entry' || key == 'stop' || key == 'tp1' ? 2 : 1);
+      final painter = TextPainter(
+        text: TextSpan(text: label, style: TextStyle(color: color, fontSize: 11)),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      painter.paint(canvas, Offset(8, y - 14));
     }
 
-    level('entry', const Color(0xFFD4A853));
-    level('stop', const Color(0xFFFF5D73));
-    level('tp1', const Color(0xFF3DD68C));
-    level('sweep_extreme', const Color(0xFFD4A853));
-    level('reclaim', const Color(0xFF8AB4FF));
-    level('tp2', const Color(0xFF7DCEA0));
-    level('tp3', const Color(0xFF5DADE2));
+    level('entry', const Color(0xFFD4A853), 'Entry');
+    level('stop', const Color(0xFFFF5D73), 'SL');
+    level('tp1', const Color(0xFF3DD68C), 'TP1');
+    level('sweep_extreme', const Color(0xFFD4A853), 'Sweep');
+    level('reclaim', const Color(0xFF8AB4FF), 'Reclaim');
+    level('tp2', const Color(0xFF7DCEA0), 'TP2');
+    level('tp3', const Color(0xFF5DADE2), 'TP3');
     for (final pool in pools.take(8)) {
       final price = pool['price'];
       if (price is! num) continue;

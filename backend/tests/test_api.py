@@ -41,6 +41,8 @@ def test_observer_draws_a_manual_signal_and_sends_no_order(client):
     assert drawn["orders_sent"] is False
     assert drawn["decision"]["action"] == "BUY"
     assert drawn["decision"]["levels"]["entry"] is not None
+    assert drawn["decision"]["levels"]["stop"] is not None
+    assert drawn["decision"]["levels"]["tp1"] is not None
     assert drawn["candles"]
     missing = client.get("/api/observer/NVDA")
     assert missing.status_code == 404

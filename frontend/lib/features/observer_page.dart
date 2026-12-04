@@ -163,7 +163,7 @@ class _ObserverPageState extends State<ObserverPage> {
                         children: [
                           const Padding(
                             padding: EdgeInsets.fromLTRB(12, 12, 12, 6),
-                            child: Text('Gold entry, red stop, green targets, white last price. Blue and purple lines are untouched liquidity. Arrows mark sweeps and the signal.'),
+                            child: Text('Gold Entry, red SL, green TP1, TP2, and TP3. White is the last price. Blue and purple lines are untouched liquidity.'),
                           ),
                           Expanded(
                             child: StrategyChart(

@@ -72,8 +72,8 @@
     function nearPrice(price, slack) {
       return price !== null && price !== undefined && isFinite(price) && price >= baseMin - slack && price <= baseMax + slack;
     }
-    function line(price, color, title, style, expand) {
-      if (!nearPrice(price, expand ? span * 0.45 : span * 0.2)) return;
+    function line(price, color, title, style, expand, width) {
+      if (!nearPrice(price, expand ? span * 2 : span * 0.2)) return;
       if (expand) {
         if (price < minP) minP = price;
         if (price > maxP) maxP = price;
@@ -81,27 +81,54 @@
       el._lpLines.push(series.createPriceLine({
         price: price,
         color: color,
-        lineWidth: title === "Last" ? 2 : 1,
+        lineWidth: width || (title === "Last" ? 2 : 1),
         title: title,
         lineStyle: style == null ? 2 : style,
-        axisLabelVisible: expand !== false,
+        axisLabelVisible: true,
+      }));
+    }
+    function tradeLine(price, color, title) {
+      if (price === null || price === undefined || !isFinite(price)) return;
+      if (price < minP) minP = price;
+      if (price > maxP) maxP = price;
+      el._lpLines.push(series.createPriceLine({
+        price: price,
+        color: color,
+        lineWidth: 2,
+        title: title,
+        lineStyle: 0,
+        axisLabelVisible: true,
       }));
     }
     var decision = payload.decision || {};
     var levels = decision.levels || {};
-    line(levels.entry, "#d4a853", "Entry", 2, true);
-    line(levels.stop, "#ff5d73", "Stop", 2, true);
-    line(levels.tp1, "#3dd68c", "TP1", 2, true);
-    line(levels.sweep_extreme, "#d4a853", "Sweep", 0, true);
-    line(levels.reclaim, "#8ab4ff", "Reclaim", 0, true);
-    line(levels.tp2, "#7dcea0", "TP2", 2, false);
-    line(levels.tp3, "#5dade2", "TP3", 2, false);
+    var entryPrice = levels.entry != null ? levels.entry : decision.entry;
+    var stopPrice = levels.stop != null ? levels.stop : decision.stop;
+    var tp1Price = levels.tp1 != null ? levels.tp1 : decision.tp1;
+    var tp2Price = levels.tp2 != null ? levels.tp2 : decision.tp2;
+    var tp3Price = levels.tp3 != null ? levels.tp3 : decision.tp3;
+    var tradePrices = [entryPrice, stopPrice, tp1Price, tp2Price, tp3Price].filter(function (price) {
+      return price !== null && price !== undefined && isFinite(price);
+    });
+    function covered(price) {
+      if (price === null || price === undefined || !isFinite(price)) return true;
+      return tradePrices.some(function (level) {
+        return Math.abs(level - price) <= Math.max(Math.abs(level) * 0.00005, span * 0.004);
+      });
+    }
+    tradeLine(entryPrice, "#d4a853", "Entry");
+    tradeLine(stopPrice, "#ff5d73", "SL");
+    tradeLine(tp1Price, "#3dd68c", "TP1");
+    tradeLine(tp2Price, "#7dcea0", "TP2");
+    tradeLine(tp3Price, "#5dade2", "TP3");
+    if (!covered(levels.sweep_extreme)) line(levels.sweep_extreme, "#d4a853", "Sweep", 0, true, 1);
+    if (!covered(levels.reclaim)) line(levels.reclaim, "#8ab4ff", "Reclaim", 0, true, 1);
     var quote = payload.quote || {};
     if (quote.status === "live" || quote.status === "delayed") {
       line(quote.price, "#e6edf3", "Last", 0, true);
     }
     (decision.liquidity || []).filter(function (pool) {
-      return pool && pool.untouched && !pool.invalidated;
+      return pool && pool.untouched && !pool.invalidated && !covered(pool.price);
     }).slice(-4).forEach(function (pool) {
       line(pool.price, pool.side === "BSL" ? "#8ab4ff" : "#c792ea", pool.side || "LQ", 1, false);
     });

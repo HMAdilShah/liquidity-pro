@@ -779,6 +779,8 @@ class StrategySession:
         decision.order_blocks = [block.to_dict() for block in self.order_blocks[-8:]]
         decision.markers = self.markers[-20:]
         decision.sweeps = [self._setup_dict(item) for item in self.setups[-8:]]
+        if setup is not None and decision.entry is None:
+            self._project_plan(decision, setup)
         if setup is not None:
             zone = self._fvg(setup)
             decision.levels = {
@@ -791,6 +793,7 @@ class StrategySession:
                 "reclaim": setup.reclaim_price,
                 "fvg": None if zone is None else {"lower": zone.lower, "upper": zone.upper},
                 "status": "conditional" if action == "WAITING_FOR_CONFIRMATION" else action.lower(),
+                "projected": action not in {"BUY", "SELL"},
                 "evidence": "calculated",
             }
             if decision.second_order == {}:
@@ -818,6 +821,43 @@ class StrategySession:
             items.append(f"Closed higher-timeframe bias is {decision.htf['bias']}.")
         return items
 
+    def _project_plan(self, decision: Decision, setup: Setup) -> None:
+        index = decision.bar_index
+        if index is None or index >= len(self.atr) or self.atr[index] is None:
+            return
+        atr = self.atr[index]
+        assert atr is not None
+        buffer = max(self.config.sl_buffer_atr * atr, self.profile.tick_size)
+        zone = self._fvg(setup)
+        if setup.direction == "bullish":
+            entry = zone.upper if zone is not None else setup.reclaim_price
+            stop = setup.sweep_extreme - buffer
+        else:
+            entry = zone.lower if zone is not None else setup.reclaim_price
+            stop = setup.sweep_extreme + buffer
+        if abs(entry - stop) <= 0:
+            return
+        min_distance = max(self.config.min_target_distance_atr * atr, self.profile.tick_size)
+        targets = opposing_targets(
+            direction=setup.direction,
+            entry=entry,
+            stop=stop,
+            pools=self.pools,
+            min_rr=self.config.min_rr,
+            min_distance=min_distance,
+        )
+        decision.entry = entry
+        decision.stop = stop
+        decision.risk_price = abs(entry - stop)
+        prices = [item["price"] for item in targets.get("targets") or []]
+        if prices:
+            decision.tp1 = prices[0]
+            decision.tp2 = prices[1] if len(prices) > 1 else None
+            decision.tp3 = prices[2] if len(prices) > 2 else None
+            decision.rr1 = targets["targets"][0]["rr"]
+            decision.rr2 = targets["targets"][1]["rr"] if len(prices) > 1 else None
+            decision.rr3 = targets["targets"][2]["rr"] if len(prices) > 2 else None
+
     def _explanation(self, decision: Decision, setup: Setup | None) -> list[str]:
         lines = [
             f"Strategy {decision.strategy_version} evaluated the closed {decision.timeframe} candle at {decision.data_timestamp}.",
@@ -840,6 +880,8 @@ class StrategySession:
             lines.append(f"Entry {decision.entry:.5f}, stop {decision.stop:.5f}.")
         if decision.tp1 is not None:
             lines.append(f"TP1 {decision.tp1:.5f} is the nearest untouched opposing pool. Later targets are not substitutes when TP1 fails the minimum R.")
+        if decision.action == "WAITING_FOR_CONFIRMATION" and decision.entry is not None:
+            lines.append("These entry, stop, and target prices are the plan drawn on the chart. They are not an order.")
         if decision.action == "BUY":
             lines.append("BUY. Every configured confirmation passed.")
         elif decision.action == "SELL":

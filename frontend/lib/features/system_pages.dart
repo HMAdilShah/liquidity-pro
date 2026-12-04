@@ -470,9 +470,11 @@ class _DashboardPageState extends State<DashboardPage> {
     try {
       final data = await widget.api.getJson('/api/dashboard');
       final follow = data['follow'];
+      final drawn = data['drawn'];
+      final subject = follow is Map ? follow : drawn;
       Map<String, dynamic>? chart;
-      if (follow is Map && follow['instrument_id'] != null) {
-        chart = await widget.api.getJson('/api/observer/${follow['instrument_id']}?timeframe=M15');
+      if (subject is Map && subject['instrument_id'] != null) {
+        chart = await widget.api.getJson('/api/observer/${subject['instrument_id']}?timeframe=M15');
       }
       if (!mounted) return;
       setState(() {
@@ -497,6 +499,8 @@ class _DashboardPageState extends State<DashboardPage> {
     }
     final data = _data ?? const {};
     final follow = (data['follow'] as Map?)?.cast<String, dynamic>();
+    final drawn = (data['drawn'] as Map?)?.cast<String, dynamic>();
+    final shown = follow ?? drawn;
     final ready = ((data['ready'] as List?) ?? const []).whereType<Map>().toList();
     final feed = (data['data_feed'] as Map?) ?? const {};
     final broker = (data['broker'] as Map?) ?? const {};
@@ -504,7 +508,7 @@ class _DashboardPageState extends State<DashboardPage> {
       children: [
         if (_error != null) Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(_error!)),
         Panel(
-          child: follow == null
+          child: shown == null
               ? const Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -516,21 +520,26 @@ class _DashboardPageState extends State<DashboardPage> {
               : Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(follow['headline']?.toString() ?? 'Follow', style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
+                    Text(
+                      follow != null ? (follow['headline']?.toString() ?? 'Follow') : '${shown['instrument_id']} plan on the chart',
+                      style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+                    ),
                     const SizedBox(height: 8),
-                    Text(follow['plan']?.toString() ?? ''),
+                    Text(shown['plan']?.toString() ?? ''),
                     const SizedBox(height: 8),
-                    Text('Entry ${pretty(follow['entry'])}   Stop ${pretty(follow['stop'])}'),
-                    Text('TP1 ${pretty(follow['tp1'])}   TP2 ${pretty(follow['tp2'])}   TP3 ${pretty(follow['tp3'])}'),
-                    Text('R at TP1 ${pretty(follow['rr1'])}   Last ${pretty(follow['price'])} ${follow['vendor_symbol'] ?? ''}'),
+                    Text('Entry ${pretty(shown['entry'])}   SL ${pretty(shown['stop'])}'),
+                    Text('TP1 ${pretty(shown['tp1'])}   TP2 ${pretty(shown['tp2'])}   TP3 ${pretty(shown['tp3'])}'),
+                    Text('R at TP1 ${pretty(shown['rr1'])}   Last ${pretty(shown['price'])} ${shown['vendor_symbol'] ?? ''}'),
                     const SizedBox(height: 8),
-                    const Text('Orders sent: false. Follow these levels yourself.'),
+                    Text(follow != null ? 'Orders sent: false. Follow these levels yourself.' : 'Orders sent: false. SL and targets are drawn. This is not a buy or sell yet.'),
                   ],
                 ),
         ),
-        if (follow != null && _chart != null) ...[
+        if (shown != null && _chart != null) ...[
           const SizedBox(height: 12),
-          SizedBox(height: 420, child: Panel(padding: EdgeInsets.zero, child: StrategyChart(key: ValueKey(follow['instrument_id']), payload: _chart!))),
+          const Text('Gold line is entry. Red line is SL. Green lines are TP1, TP2, and TP3.'),
+          const SizedBox(height: 8),
+          SizedBox(height: 480, child: Panel(padding: EdgeInsets.zero, child: StrategyChart(key: ValueKey(shown['instrument_id']), payload: _chart!))),
         ],
         if (ready.length > 1) ...[
           const SizedBox(height: 12),
