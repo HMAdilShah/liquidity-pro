@@ -28,6 +28,7 @@ class _HomeShellState extends State<HomeShell> {
     'price': true,
     'swing': true,
   };
+  bool _weekendSession = true;
   String _sound = 'chime';
 
   static const _sounds = [
@@ -56,6 +57,7 @@ class _HomeShellState extends State<HomeShell> {
     if (savedSound != null && _sounds.any((sound) => sound.$1 == savedSound)) {
       _sound = savedSound;
     }
+    _weekendSession = prefs.getBool('weekend-session') ?? true;
     final raw = prefs.getString('desk-enabled');
     if (!mounted) return;
     if (raw == null || raw.isEmpty) {
@@ -76,12 +78,28 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _setEnabled(String id, bool value) async {
-    setState(() => _enabled[id] = value);
+    setState(() {
+      _enabled[id] = value;
+      if (!value && _style == id) {
+        for (final desk in _desks) {
+          if (_enabled[desk.$1] == true) {
+            _style = desk.$1;
+            break;
+          }
+        }
+      }
+    });
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('desk-enabled', jsonEncode(_enabled));
   }
 
   Set<String> get _enabledStyles => {for (final entry in _enabled.entries) if (entry.value) entry.key};
+
+  Future<void> _setWeekendSession(bool value) async {
+    setState(() => _weekendSession = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('weekend-session', value);
+  }
 
   Future<void> _setSound(String id) async {
     setState(() => _sound = id);
@@ -111,6 +129,7 @@ class _HomeShellState extends State<HomeShell> {
               api: api,
               style: _style,
               enabled: _enabledStyles,
+              weekendSession: _weekendSession,
               alertSound: _sound,
               onStyle: (value) => setState(() => _style = value),
             ),
@@ -152,6 +171,7 @@ class _HomeShellState extends State<HomeShell> {
                 Expanded(child: _deskSwitch(desk.$1, desk.$2, compact: true)),
             ],
           ),
+          _weekendSwitch(compact: true),
           _soundPicker(),
           if (kIsWeb) _appDownloads(),
         ],
@@ -173,10 +193,22 @@ class _HomeShellState extends State<HomeShell> {
           const Text('Turn a desk off and its trades stop.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
           const SizedBox(height: 8),
           for (final desk in _desks) _deskSwitch(desk.$1, desk.$2),
+          _weekendSwitch(),
           _soundPicker(),
           if (kIsWeb) _appDownloads(),
         ],
       ),
+    );
+  }
+
+  Widget _weekendSwitch({bool compact = false}) {
+    return SwitchListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      title: Text(compact ? 'Weekend' : 'Weekend session'),
+      subtitle: compact ? null : const Text('Sat–Sun PKT: XAUUSD247, BTCUSD, ETHUSD only'),
+      value: _weekendSession,
+      onChanged: _setWeekendSession,
     );
   }
 

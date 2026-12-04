@@ -11,12 +11,21 @@ import '../core/widgets.dart';
 import '../notifications/browser_notice.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.api, this.style = 'liquidity', this.onStyle, this.enabled = const {'liquidity', 'price', 'swing'}, this.alertSound = 'chime'});
+  const HomePage({
+    super.key,
+    required this.api,
+    this.style = 'liquidity',
+    this.onStyle,
+    this.enabled = const {'liquidity', 'price', 'swing'},
+    this.weekendSession = true,
+    this.alertSound = 'chime',
+  });
 
   final LiquidityApi api;
   final String style;
   final ValueChanged<String>? onStyle;
   final Set<String> enabled;
+  final bool weekendSession;
   final String alertSound;
 
   @override
@@ -58,6 +67,12 @@ class _HomePageState extends State<HomePage> {
   @override
   void didUpdateWidget(HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.weekendSession != widget.weekendSession) {
+      _selected = null;
+      _chart = null;
+      _load();
+      return;
+    }
     if (oldWidget.style == widget.style) return;
     _board = null;
     _chart = null;
@@ -81,15 +96,17 @@ class _HomePageState extends State<HomePage> {
       final board = await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
       final orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
       final rows = _rows(board);
+      final sessionRows = rows.where(_sessionAllows).toList();
       final tradeRows = _rows(orders);
       _noticeReady(tradeRows);
       _dropExpired(tradeRows);
-      final follow = board['follow'];
-      final drawn = board['drawn'];
-      final preferred = _selected ??
-          (follow is Map ? follow['instrument_id']?.toString() : null) ??
-          (drawn is Map ? drawn['instrument_id']?.toString() : null) ??
-          (rows.isEmpty ? null : rows.first['instrument_id']?.toString());
+      final selectedIsInSession = sessionRows.any((row) => row['instrument_id']?.toString() == _selected);
+      final follow = _eligibleRow(board['follow']);
+      final drawn = _eligibleRow(board['drawn']);
+      final preferred = (selectedIsInSession ? _selected : null) ??
+          follow?['instrument_id']?.toString() ??
+          drawn?['instrument_id']?.toString() ??
+          (sessionRows.isEmpty ? null : sessionRows.first['instrument_id']?.toString());
       Map<String, dynamic>? chart;
       if (preferred != null) {
         chart = await widget.api.getJson('/api/observer/$preferred?timeframe=M15&trail=$trail&style=${widget.style}');
@@ -162,6 +179,7 @@ class _HomePageState extends State<HomePage> {
     for (final row in rows) {
       final action = row['action']?.toString();
       if (!_deskEnabled(row)) continue;
+      if (!_sessionAllows(row)) continue;
       if (action != 'BUY' && action != 'SELL') continue;
       if (row['fresh'] != true) continue;
       if (row['order_valid'] == false) continue;
@@ -219,8 +237,21 @@ class _HomePageState extends State<HomePage> {
     return widget.enabled.contains(style);
   }
 
+  bool get _isWeekendPkt {
+    final weekday = DateTime.now().toUtc().add(const Duration(hours: 5)).weekday;
+    return weekday == DateTime.saturday || weekday == DateTime.sunday;
+  }
+
+  bool _sessionAllows(Map<String, dynamic> row) {
+    if (!_isWeekendPkt) return true;
+    if (!widget.weekendSession) return false;
+    const weekendSymbols = {'XAUUSD247', 'BTCUSD', 'ETHUSD'};
+    return weekendSymbols.contains(row['instrument_id']?.toString());
+  }
+
   bool _showInList(Map<String, dynamic> row) {
     if (!_deskEnabled(row)) return false;
+    if (!_sessionAllows(row)) return false;
     if (_clearedIds.contains(_tradeId(row))) return false;
     if ((_todoStatus[_tradeId(row)] ?? 'open') != 'open') return false;
     return _orderStillValid(row);
@@ -355,6 +386,12 @@ class _HomePageState extends State<HomePage> {
     return ((board?['rows'] as List?) ?? const []).whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
   }
 
+  Map<String, dynamic>? _eligibleRow(Object? value) {
+    if (value is! Map) return null;
+    final row = value.cast<String, dynamic>();
+    return _sessionAllows(row) ? row : null;
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading && _board == null) return const Center(child: CircularProgressIndicator());
@@ -373,12 +410,12 @@ class _HomePageState extends State<HomePage> {
         ),
       );
     }
-    final rows = _rows(_board);
+    final rows = _rows(_board).where(_sessionAllows).toList();
     Map<String, dynamic>? shown;
     for (final row in rows) {
       if (row['instrument_id']?.toString() == _selected) shown = row;
     }
-    shown ??= (_board?['follow'] as Map?)?.cast<String, dynamic>() ?? (_board?['drawn'] as Map?)?.cast<String, dynamic>();
+    shown ??= _eligibleRow(_board?['follow']) ?? _eligibleRow(_board?['drawn']);
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 980;
@@ -649,14 +686,28 @@ class _HomePageState extends State<HomePage> {
       }
     }
     final since = _clearedAt == null ? null : _pktLabel(_clearedAt!);
+    final scope = _isWeekendPkt
+        ? widget.weekendSession
+            ? 'Weekend session: XAUUSD247, BTCUSD, and ETHUSD across all enabled desks.'
+            : 'Weekend session is off. Turn it on in Settings to watch XAUUSD247, BTCUSD, and ETHUSD.'
+        : 'All enabled desks and supported symbols are combined.';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('Ready to place · ${available.length}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
-        Text(since == null
-            ? 'All enabled desks together. Highest win rate first, then newest. A trade leaves as soon as it is invalid.'
-            : 'All enabled desks since $since. Highest win rate first, then newest. A trade leaves as soon as it is invalid.'),
+        Text('$scope ${since == null ? '' : 'Cleared at $since. '}Highest win rate first, then newest. Invalid trades leave automatically.'),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            if (widget.enabled.contains('liquidity')) const StatusPill(label: 'LIQUIDITY ON', tone: 'live'),
+            if (widget.enabled.contains('price')) const StatusPill(label: 'PRICE ACTION ON', tone: 'live'),
+            if (widget.enabled.contains('swing')) const StatusPill(label: 'SWING ON', tone: 'live'),
+            if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
+          ],
+        ),
         const SizedBox(height: 8),
         const Panel(
           child: Wrap(
@@ -681,7 +732,9 @@ class _HomePageState extends State<HomePage> {
         if (available.isEmpty)
           Panel(child: Text(widget.enabled.isEmpty
               ? 'Every desk is off. Turn one on in Settings.'
-              : 'No trade is ready to place.')),
+              : _isWeekendPkt && !widget.weekendSession
+                  ? 'Weekend session is off. No weekend trade will appear.'
+                  : 'No fresh trade is ready to place for the active desks and session.')),
         ...cards,
       ],
     );
