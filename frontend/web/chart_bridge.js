@@ -1,31 +1,6 @@
 (function () {
-  function mount(elementId, payloadJson) {
-    var el = document.getElementById(elementId);
-    if (!el || !window.LightweightCharts) {
-      return;
-    }
-    if (el._lpChart) {
-      el._lpChart.remove();
-      el._lpChart = null;
-    }
-    var payload = JSON.parse(payloadJson);
-    var chart = LightweightCharts.createChart(el, {
-      layout: { background: { color: "#0e1318" }, textColor: "#c5ced6" },
-      grid: { vertLines: { color: "#1c242d" }, horzLines: { color: "#1c242d" } },
-      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-      rightPriceScale: { borderColor: "#2a3440" },
-      timeScale: { borderColor: "#2a3440", timeVisible: true, secondsVisible: false },
-      autoSize: true,
-    });
-    var series = chart.addCandlestickSeries({
-      upColor: "#3dd68c",
-      downColor: "#ff5d73",
-      borderVisible: false,
-      wickUpColor: "#3dd68c",
-      wickDownColor: "#ff5d73",
-    });
-    var rows = payload.candles || [];
-    var bars = rows.map(function (candle) {
+  function barsFrom(payload) {
+    return (payload.candles || []).map(function (candle) {
       return {
         time: Math.floor(Date.parse(candle.time) / 1000),
         open: candle.open,
@@ -35,7 +10,55 @@
         volume: candle.volume || 0,
       };
     }).filter(function (bar) { return isFinite(bar.time); });
+  }
+
+  function paint(el, payload, fit) {
+    var chart = el._lpChart;
+    var series = el._lpSeries;
+    var volume = el._lpVolume;
+    if (!chart) {
+      chart = LightweightCharts.createChart(el, {
+        layout: { background: { color: "#0e1318" }, textColor: "#c5ced6" },
+        grid: { vertLines: { color: "#1c242d" }, horzLines: { color: "#1c242d" } },
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+        rightPriceScale: { borderColor: "#2a3440" },
+        timeScale: { borderColor: "#2a3440", timeVisible: true, secondsVisible: false },
+        autoSize: true,
+      });
+      series = chart.addCandlestickSeries({
+        upColor: "#3dd68c",
+        downColor: "#ff5d73",
+        borderVisible: false,
+        wickUpColor: "#3dd68c",
+        wickDownColor: "#ff5d73",
+      });
+      volume = chart.addHistogramSeries({
+        priceFormat: { type: "volume" },
+        priceScaleId: "volume",
+      });
+      chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+      el._lpChart = chart;
+      el._lpSeries = series;
+      el._lpVolume = volume;
+      el._lpLines = [];
+      fit = true;
+    }
+    var bars = barsFrom(payload);
+    var sample = bars.length ? Math.abs(bars[bars.length - 1].close) : 1;
+    var precision = sample >= 100 ? 2 : sample >= 10 ? 3 : 5;
+    series.applyOptions({ priceFormat: { type: "price", precision: precision, minMove: Math.pow(10, -precision) } });
     series.setData(bars);
+    volume.setData(bars.map(function (bar) {
+      return {
+        time: bar.time,
+        value: bar.volume || 0,
+        color: bar.close >= bar.open ? "rgba(61,214,140,0.35)" : "rgba(255,93,115,0.35)",
+      };
+    }));
+    (el._lpLines || []).forEach(function (priceLine) {
+      series.removePriceLine(priceLine);
+    });
+    el._lpLines = [];
     var minP = Infinity;
     var maxP = -Infinity;
     bars.forEach(function (bar) {
@@ -49,33 +72,34 @@
     function nearPrice(price, slack) {
       return price !== null && price !== undefined && isFinite(price) && price >= baseMin - slack && price <= baseMax + slack;
     }
-    var volume = chart.addHistogramSeries({
-      priceFormat: { type: "volume" },
-      priceScaleId: "volume",
-    });
-    chart.priceScale("volume").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-    volume.setData(bars.map(function (bar) {
-      return {
-        time: bar.time,
-        value: bar.volume || 0,
-        color: bar.close >= bar.open ? "rgba(61,214,140,0.35)" : "rgba(255,93,115,0.35)",
-      };
-    }));
-    var decision = payload.decision || {};
-    var levels = decision.levels || {};
     function line(price, color, title, style, expand) {
       if (!nearPrice(price, expand ? span * 0.45 : span * 0.2)) return;
       if (expand) {
         if (price < minP) minP = price;
         if (price > maxP) maxP = price;
       }
-      series.createPriceLine({ price: price, color: color, lineWidth: 1, title: title, lineStyle: style == null ? 2 : style, axisLabelVisible: expand !== false });
+      el._lpLines.push(series.createPriceLine({
+        price: price,
+        color: color,
+        lineWidth: title === "Last" ? 2 : 1,
+        title: title,
+        lineStyle: style == null ? 2 : style,
+        axisLabelVisible: expand !== false,
+      }));
     }
+    var decision = payload.decision || {};
+    var levels = decision.levels || {};
     line(levels.entry, "#d4a853", "Entry", 2, true);
     line(levels.stop, "#ff5d73", "Stop", 2, true);
     line(levels.tp1, "#3dd68c", "TP1", 2, true);
+    line(levels.sweep_extreme, "#d4a853", "Sweep", 0, true);
+    line(levels.reclaim, "#8ab4ff", "Reclaim", 0, true);
     line(levels.tp2, "#7dcea0", "TP2", 2, false);
     line(levels.tp3, "#5dade2", "TP3", 2, false);
+    var quote = payload.quote || {};
+    if (quote.status === "live" || quote.status === "delayed") {
+      line(quote.price, "#e6edf3", "Last", 0, true);
+    }
     (decision.liquidity || []).filter(function (pool) {
       return pool && pool.untouched && !pool.invalidated;
     }).slice(-4).forEach(function (pool) {
@@ -94,25 +118,33 @@
       line(block.lower, "#e0a15a", "OB", 3, false);
       line(block.upper, "#e0a15a", "", 3, false);
     });
-    var rawMarkers = (payload.decision && payload.decision.markers) || [];
-    var markers = rawMarkers.map(function (marker, index) {
-      var labeled = index === rawMarkers.length - 1 || marker.kind === "BUY" || marker.kind === "SELL";
+    var rawMarkers = decision.markers || [];
+    series.setMarkers(rawMarkers.map(function (marker) {
+      var kind = marker.kind || "";
+      var color = kind === "BUY" ? "#3dd68c" : kind === "SELL" ? "#ff5d73" : kind === "SWEEP" ? "#d4a853" : "#8ab4ff";
+      var labeled = kind === "BUY" || kind === "SELL" || kind === "SWEEP";
       return {
         time: Math.floor(Date.parse(marker.time) / 1000),
         position: marker.direction === "bullish" ? "belowBar" : "aboveBar",
-        color: marker.kind === "SWEEP" ? "#d4a853" : "#8ab4ff",
+        color: color,
         shape: marker.direction === "bullish" ? "arrowUp" : "arrowDown",
-        text: labeled ? marker.kind : "",
+        text: labeled ? kind : "",
       };
-    });
-    series.setMarkers(markers);
+    }).filter(function (marker) { return isFinite(marker.time); }));
     series.applyOptions({
       autoscaleInfoProvider: function () {
         return { priceRange: { minValue: minP - pad, maxValue: maxP + pad } };
       },
     });
-    chart.timeScale().fitContent();
-    el._lpChart = chart;
+    if (fit) chart.timeScale().fitContent();
   }
+
+  function mount(elementId, payloadJson) {
+    var el = document.getElementById(elementId);
+    if (!el || !window.LightweightCharts) return;
+    var payload = JSON.parse(payloadJson);
+    paint(el, payload, !el._lpChart);
+  }
+
   window.liquidityChart = { mount: mount };
 })();

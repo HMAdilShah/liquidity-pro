@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.market_data.public_feed import FEEDS, SOURCE, aggregate, parse_yahoo_chart
+from app.market_data.public_feed import FEEDS, SOURCE, aggregate, floor_bars, parse_yahoo_chart
 from app.models import AuditEvent, CandleRow, Instrument, JournalEntry, PaperOrder
 
 log = logging.getLogger("liquiditypro.feed")
@@ -84,9 +84,24 @@ def _store(db: Session, quote: dict) -> None:
         instrument.data_source = SOURCE
         instrument.data_status = quote["status"]
         instrument.executable = False
-    bars = quote["bars"]
+    bars = floor_bars(quote["bars"], 15 * 60)
+    _drop_off_grid(db, quote["instrument_id"], "M15", 15 * 60)
     _upsert(db, quote["instrument_id"], "M15", bars, quote["status"])
     _upsert(db, quote["instrument_id"], "H4", aggregate(bars, 4 * 60 * 60), quote["status"])
+
+
+def _drop_off_grid(db: Session, instrument_id: str, timeframe: str, seconds: int) -> None:
+    rows = db.scalars(
+        select(CandleRow).where(
+            CandleRow.instrument_id == instrument_id,
+            CandleRow.timeframe == timeframe,
+            CandleRow.source == SOURCE,
+        )
+    ).all()
+    for row in rows:
+        stamp = int(_as_utc(row.open_time).timestamp())
+        if stamp % seconds != 0:
+            db.delete(row)
 
 
 def _as_utc(value: datetime) -> datetime:

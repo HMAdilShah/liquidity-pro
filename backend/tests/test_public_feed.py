@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from app.market_data.public_feed import aggregate, parse_yahoo_chart
+from app.market_data.public_feed import aggregate, floor_bars, parse_yahoo_chart
 
 
 def _payload(price: float, stamp: int) -> dict:
@@ -73,6 +73,20 @@ def test_public_prices_are_stored_and_refreshed(tmp_path, monkeypatch):
     db.close()
     get_settings.cache_clear()
     reset_engine()
+
+
+def test_live_quote_updates_the_open_fifteen_minute_bar():
+    start = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    bars = [
+        {"time": start, "open": 1, "high": 2, "low": 0.5, "close": 1.5, "volume": 1},
+        {"time": start + timedelta(seconds=20), "open": 1.5, "high": 3, "low": 1.4, "close": 2.5, "volume": 1},
+    ]
+    merged = floor_bars(bars, 900)
+    assert len(merged) == 1
+    assert merged[0]["time"] == start
+    assert merged[0]["open"] == 1
+    assert merged[0]["high"] == 3
+    assert merged[0]["close"] == 2.5
 
 
 def test_four_hour_buckets_keep_the_last_close():

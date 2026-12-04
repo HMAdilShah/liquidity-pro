@@ -30,6 +30,7 @@ from app.models import (
     StrategyVersion,
 )
 from app.paper.engine import PaperBook
+from app.market_data.public_feed import FEEDS
 from app.services.live_feed import TAPE
 from app.strategy.engine.analyze import analyze
 from app.strategy.liquidity.sessions import to_pkt
@@ -148,17 +149,17 @@ def _context(timeframe: str, data_status: str, source: str, *, spread: float | N
     )
 
 
-def evaluate(db: Session, instrument_id: str, timeframe: str = "M15", as_of: datetime | None = None, overrides: dict | None = None, environment: str = "production") -> dict:
+def _watch(db: Session, instrument_id: str, timeframe: str = "M15", as_of: datetime | None = None, overrides: dict | None = None, environment: str = "production") -> tuple[dict, list]:
     row = db.get(Instrument, instrument_id)
     if row is None:
-        return {"action": "NO_TRADE", "rejection_reasons": [{"code": "INSTRUMENT", "message": "Instrument is not in the registry."}], "data_status": "unavailable"}
+        return {"action": "NO_TRADE", "rejection_reasons": [{"code": "INSTRUMENT", "message": "Instrument is not in the registry."}], "data_status": "unavailable", "instrument_id": instrument_id}, []
     candles, status, source = _candles(db, instrument_id, timeframe, as_of)
     htf_candles, _, _ = _candles(db, instrument_id, "H4", as_of)
     config = production_config(db)
     scope = "production"
     if overrides:
         if environment != "research":
-            return {"action": "NO_TRADE", "rejection_reasons": [{"code": "RESEARCH", "message": "Parameter overrides are allowed only in research."}]}
+            return {"action": "NO_TRADE", "rejection_reasons": [{"code": "RESEARCH", "message": "Parameter overrides are allowed only in research."}], "instrument_id": instrument_id}, candles
         config = StrategyConfig.from_dict({**config.to_dict(), **overrides, "version": config.version + "+research"})
         scope = "research"
     decision = analyze(
@@ -174,21 +175,167 @@ def evaluate(db: Session, instrument_id: str, timeframe: str = "M15", as_of: dat
     payload["instrument"] = _instrument(row)
     if candles:
         payload["gaps"] = find_gaps(candles, TIMEFRAME_SECONDS.get(timeframe, 900))
+    return payload, candles
+
+
+def evaluate(db: Session, instrument_id: str, timeframe: str = "M15", as_of: datetime | None = None, overrides: dict | None = None, environment: str = "production") -> dict:
+    payload, candles = _watch(db, instrument_id, timeframe, as_of, overrides, environment)
+    if payload.get("strategy_version") is None:
+        return payload
     db.add(
         SignalLog(
             id=str(uuid.uuid4()),
             instrument_id=instrument_id,
             timeframe=timeframe,
             candle_time=None if not candles else candles[-1].time,
-            action=decision.action,
-            strategy_version=decision.strategy_version,
-            data_status=status,
+            action=payload["action"],
+            strategy_version=payload["strategy_version"],
+            data_status=payload.get("data_status") or "unavailable",
             payload=payload,
         )
     )
     _maybe_alert(db, payload)
     db.commit()
     return payload
+
+
+def _remember_signal(db: Session, payload: dict) -> None:
+    if payload.get("action") not in {"BUY", "SELL"} or payload.get("strategy_version") is None:
+        return
+    last = db.scalar(
+        select(SignalLog)
+        .where(SignalLog.instrument_id == payload.get("instrument_id"), SignalLog.timeframe == payload.get("timeframe"))
+        .order_by(SignalLog.created_at.desc())
+    )
+    if last is not None and last.action == payload["action"] and (last.payload or {}).get("setup_id") == payload.get("setup_id"):
+        return
+    candle_time = None
+    if payload.get("data_timestamp"):
+        candle_time = datetime.fromisoformat(payload["data_timestamp"])
+    db.add(
+        SignalLog(
+            id=str(uuid.uuid4()),
+            instrument_id=payload.get("instrument_id") or "",
+            timeframe=payload.get("timeframe") or "M15",
+            candle_time=candle_time,
+            action=payload["action"],
+            strategy_version=payload["strategy_version"],
+            data_status=payload.get("data_status") or "unavailable",
+            payload=payload,
+        )
+    )
+    _maybe_alert(db, payload)
+    db.commit()
+
+
+def _plan(payload: dict, fresh: bool) -> str:
+    action = payload.get("action") or "NO_TRADE"
+    if action == "BUY":
+        text = "Manual buy. The entry, stop, and targets are drawn. Place the order yourself."
+    elif action == "SELL":
+        text = "Manual sell. The entry, stop, and targets are drawn. Place the order yourself."
+    elif action == "WAITING_FOR_CONFIRMATION":
+        text = "The plan is forming. Wait for the chart to print a buy or sell before you enter."
+    else:
+        reasons = payload.get("rejection_reasons") or []
+        text = reasons[0].get("message") if reasons else "No trade. Nothing is drawn as an entry."
+    if not fresh:
+        return "The public price is not fresh, so this is not a live entry. " + text
+    return text
+
+
+def _manual_row(db: Session, instrument_id: str) -> dict:
+    payload, _ = _watch(db, instrument_id, "M15")
+    _remember_signal(db, payload)
+    quote = TAPE.quotes.get(instrument_id) or {}
+    fresh = quote.get("status") in {"live", "delayed"} and quote.get("price") is not None
+    action = payload.get("action") or "NO_TRADE"
+    plan = _plan(payload, fresh)
+    return {
+        "instrument_id": instrument_id,
+        "display_name": (payload.get("instrument") or {}).get("display_name") or instrument_id,
+        "action": action,
+        "entry": payload.get("entry"),
+        "stop": payload.get("stop"),
+        "tp1": payload.get("tp1"),
+        "rr1": payload.get("rr1"),
+        "score": payload.get("score"),
+        "data_status": payload.get("data_status"),
+        "source": payload.get("source"),
+        "data_timestamp": payload.get("data_timestamp"),
+        "price": quote.get("price"),
+        "quote_status": quote.get("status") or "unavailable",
+        "vendor_symbol": quote.get("vendor_symbol") or (FEEDS.get(instrument_id) or {}).get("vendor_symbol"),
+        "age_seconds": quote.get("age_seconds"),
+        "note": quote.get("note") or (FEEDS.get(instrument_id) or {}).get("note"),
+        "fresh": fresh,
+        "plan": plan,
+        "orders_sent": False,
+    }
+
+
+def observer_board(db: Session) -> dict:
+    rows = [_manual_row(db, instrument_id) for instrument_id in FEEDS]
+    rows.sort(key=lambda item: ({"BUY": 0, "SELL": 1, "WAITING_FOR_CONFIRMATION": 2}.get(item["action"], 3), item["instrument_id"]))
+    feed = TAPE.summary()
+    return {
+        "manual": True,
+        "orders_sent": False,
+        "title": "Live observer",
+        "instruction": "You place every trade. This observer watches the public prices, runs the liquidity-sweep plan, and draws the signal. It never sends an order.",
+        "feed_status": feed.get("status"),
+        "feed_source": feed.get("source"),
+        "qualified": sum(1 for item in rows if item["action"] in {"BUY", "SELL"} and item["fresh"]),
+        "rows": rows,
+    }
+
+
+def observer_chart(db: Session, instrument_id: str, timeframe: str = "M15") -> dict:
+    if instrument_id not in FEEDS:
+        raise KeyError(instrument_id)
+    payload, candles = _watch(db, instrument_id, timeframe)
+    _remember_signal(db, payload)
+    quote = dict(TAPE.quotes.get(instrument_id) or {})
+    quote.pop("bars", None)
+    fresh = quote.get("status") in {"live", "delayed"} and quote.get("price") is not None
+    shown = candles[-96:]
+    decision = dict(payload)
+    if shown:
+        start = shown[0].time
+        visible = []
+        sweeps = 0
+        for marker in reversed(payload.get("markers") or []):
+            try:
+                stamp = datetime.fromisoformat(marker["time"])
+            except (TypeError, ValueError):
+                continue
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            window_start = start if start.tzinfo is not None else start.replace(tzinfo=timezone.utc)
+            if stamp < window_start:
+                continue
+            if marker.get("kind") == "SWEEP":
+                sweeps += 1
+                if sweeps > 3:
+                    continue
+            visible.append(marker)
+        visible.reverse()
+        decision["markers"] = visible
+    return {
+        "manual": True,
+        "orders_sent": False,
+        "instrument_id": instrument_id,
+        "timeframe": timeframe,
+        "data_status": payload.get("data_status"),
+        "source": payload.get("source"),
+        "instruction": _plan(payload, fresh),
+        "quote": quote or None,
+        "candles": [
+            {"time": candle.time.isoformat(), "open": candle.open, "high": candle.high, "low": candle.low, "close": candle.close, "volume": candle.volume}
+            for candle in shown
+        ],
+        "decision": decision,
+    }
 
 
 def chart(db: Session, instrument_id: str, timeframe: str = "M15") -> dict:

@@ -81,6 +81,8 @@ class _CandlePainter extends CustomPainter {
     level('entry', const Color(0xFFD4A853));
     level('stop', const Color(0xFFFF5D73));
     level('tp1', const Color(0xFF3DD68C));
+    level('sweep_extreme', const Color(0xFFD4A853));
+    level('reclaim', const Color(0xFF8AB4FF));
     level('tp2', const Color(0xFF7DCEA0));
     level('tp3', const Color(0xFF5DADE2));
     for (final pool in pools.take(8)) {

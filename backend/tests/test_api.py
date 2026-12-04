@@ -28,6 +28,24 @@ def client(tmp_path, monkeypatch):
     reset_engine()
 
 
+def test_observer_draws_a_manual_signal_and_sends_no_order(client):
+    board = client.get("/api/observer")
+    assert board.status_code == 200
+    body = board.json()
+    assert body["manual"] is True
+    assert body["orders_sent"] is False
+    assert any(row["instrument_id"] == "XAUUSD" for row in body["rows"])
+    chart = client.get("/api/observer/XAUUSD?timeframe=M15")
+    assert chart.status_code == 200
+    drawn = chart.json()
+    assert drawn["orders_sent"] is False
+    assert drawn["decision"]["action"] == "BUY"
+    assert drawn["decision"]["levels"]["entry"] is not None
+    assert drawn["candles"]
+    missing = client.get("/api/observer/NVDA")
+    assert missing.status_code == 404
+
+
 def test_health_and_dashboard_show_simulation_and_execution_off(client):
     health = client.get("/api/health")
     assert health.status_code == 200

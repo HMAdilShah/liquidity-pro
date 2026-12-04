@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api_client.dart';
 import '../features/market_pages.dart';
+import '../features/observer_page.dart';
 import '../features/system_pages.dart';
 import '../features/trade_pages.dart';
 
@@ -22,6 +23,7 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final api = LiquidityApi(widget.baseUrl);
     final pages = <_Destination>[
+      _Destination('Observer', Icons.visibility_outlined, ObserverPage(api: api)),
       _Destination('Dashboard', Icons.dashboard_outlined, DashboardPage(api: api)),
       _Destination('Charts', Icons.candlestick_chart_outlined, ChartsPage(api: api)),
       _Destination('Scanner', Icons.radar_outlined, ScannerPage(api: api)),
@@ -49,7 +51,7 @@ class _HomeShellState extends State<HomeShell> {
         actions: const [
           Padding(
             padding: EdgeInsets.only(right: 16),
-            child: Center(child: Text('Execution off until armed')),
+            child: Center(child: Text('Manual trading. Observer only.')),
           ),
         ],
       ),

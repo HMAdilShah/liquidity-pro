@@ -22,6 +22,8 @@ from app.services.workstation import (
     evaluate,
     instruments,
     manual_live_order,
+    observer_board,
+    observer_chart,
     paper_cycle,
     production_config,
     promote,
@@ -221,6 +223,19 @@ def discover(db: Session = Depends(get_db)) -> dict:
                 row.availability = "unverified"
     db.commit()
     return {"connected": True, "discovered": True, "access_point": access["access_point"], "instruments": sorted(names), **info}
+
+
+@router.get("/observer")
+def get_observer(db: Session = Depends(get_db)) -> dict:
+    return observer_board(db)
+
+
+@router.get("/observer/{instrument_id}")
+def get_observer_chart(instrument_id: str, timeframe: str = "M15", db: Session = Depends(get_db)) -> dict:
+    try:
+        return observer_chart(db, instrument_id, timeframe)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That symbol is not on the live observer.") from None
 
 
 @router.get("/charts/{instrument_id}")

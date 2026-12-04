@@ -79,6 +79,31 @@ def parse_yahoo_chart(payload: dict, *, instrument_id: str, vendor_symbol: str, 
     }
 
 
+def floor_bars(bars: list[dict], seconds: int) -> list[dict]:
+    """Put the in-progress quote into the open candle instead of starting a new one."""
+    buckets: dict[int, dict] = {}
+    for bar in bars:
+        stamp = int(bar["time"].timestamp())
+        key = stamp - (stamp % seconds)
+        current = buckets.get(key)
+        if current is None:
+            buckets[key] = {
+                "time": datetime.fromtimestamp(key, tz=timezone.utc),
+                "open": bar["open"],
+                "high": bar["high"],
+                "low": bar["low"],
+                "close": bar["close"],
+                "volume": bar["volume"],
+            }
+            continue
+        current["high"] = max(current["high"], bar["high"])
+        current["low"] = min(current["low"], bar["low"])
+        current["close"] = bar["close"]
+        if bar["volume"] is not None:
+            current["volume"] = (current["volume"] or 0) + bar["volume"]
+    return [buckets[key] for key in sorted(buckets)]
+
+
 def aggregate(bars: list[dict], seconds: int) -> list[dict]:
     buckets: dict[int, dict] = {}
     for bar in bars:
