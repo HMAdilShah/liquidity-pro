@@ -11,12 +11,13 @@ import '../core/widgets.dart';
 import '../notifications/browser_notice.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.api, this.style = 'liquidity', this.onStyle, this.enabled = const {'liquidity', 'price', 'swing'}});
+  const HomePage({super.key, required this.api, this.style = 'liquidity', this.onStyle, this.enabled = const {'liquidity', 'price', 'swing'}, this.alertSound = 'chime'});
 
   final LiquidityApi api;
   final String style;
   final ValueChanged<String>? onStyle;
   final Set<String> enabled;
+  final String alertSound;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -176,7 +177,7 @@ class _HomePageState extends State<HomePage> {
       play = true;
     }
     _sticky = sticky;
-    if (_heardReady && play) playReadySound();
+    if (_heardReady && play) playReadySound(widget.alertSound);
     _heardReady = true;
   }
 

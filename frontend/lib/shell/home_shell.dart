@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api_client.dart';
 import '../features/home_page.dart';
+import '../notifications/browser_notice.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key, required this.baseUrl, required this.onBaseUrl});
@@ -23,6 +24,15 @@ class _HomeShellState extends State<HomeShell> {
     'price': true,
     'swing': true,
   };
+  String _sound = 'chime';
+
+  static const _sounds = [
+    ('chime', 'Chime', 'Two clear notes'),
+    ('bell', 'Bell', 'One long bell'),
+    ('rise', 'Rise', 'Three notes going up'),
+    ('knock', 'Knock', 'Two soft taps'),
+    ('calm', 'Calm', 'A quiet pair of tones'),
+  ];
 
   static const _desks = [
     ('liquidity', 'Liquidity', 'Sweep and reclaim'),
@@ -38,10 +48,21 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _loadEnabled() async {
     final prefs = await SharedPreferences.getInstance();
+    final savedSound = prefs.getString('alert-sound');
+    if (savedSound != null && _sounds.any((sound) => sound.$1 == savedSound)) {
+      _sound = savedSound;
+    }
     final raw = prefs.getString('desk-enabled');
-    if (!mounted || raw == null || raw.isEmpty) return;
+    if (!mounted) return;
+    if (raw == null || raw.isEmpty) {
+      setState(() {});
+      return;
+    }
     final decoded = jsonDecode(raw);
-    if (decoded is! Map) return;
+    if (decoded is! Map) {
+      if (mounted) setState(() {});
+      return;
+    }
     setState(() {
       for (final desk in _desks) {
         final value = decoded[desk.$1];
@@ -57,6 +78,13 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Set<String> get _enabledStyles => {for (final entry in _enabled.entries) if (entry.value) entry.key};
+
+  Future<void> _setSound(String id) async {
+    setState(() => _sound = id);
+    playReadySound(id);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('alert-sound', id);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +107,7 @@ class _HomeShellState extends State<HomeShell> {
               api: api,
               style: _style,
               enabled: _enabledStyles,
+              alertSound: _sound,
               onStyle: (value) => setState(() => _style = value),
             ),
           );
@@ -119,6 +148,7 @@ class _HomeShellState extends State<HomeShell> {
                 Expanded(child: _deskSwitch(desk.$1, desk.$2, compact: true)),
             ],
           ),
+          _soundPicker(),
         ],
       ),
       );
@@ -126,9 +156,8 @@ class _HomeShellState extends State<HomeShell> {
     return Container(
       width: 220,
       color: const Color(0xFF0E1318),
-      padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
         children: [
           const Text('Desks', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 12),
@@ -139,8 +168,44 @@ class _HomeShellState extends State<HomeShell> {
           const Text('Turn a desk off and its trades stop.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
           const SizedBox(height: 8),
           for (final desk in _desks) _deskSwitch(desk.$1, desk.$2),
+          _soundPicker(),
         ],
       ),
+    );
+  }
+
+  Widget _soundPicker() {
+    final detail = _sounds.firstWhere((sound) => sound.$1 == _sound).$3;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 12),
+        const Text('Alert sound', style: TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 4),
+        Text(detail, style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+        Row(
+          children: [
+            Expanded(
+              child: DropdownButton<String>(
+                isExpanded: true,
+                value: _sound,
+                items: [
+                  for (final sound in _sounds)
+                    DropdownMenuItem(value: sound.$1, child: Text(sound.$2)),
+                ],
+                onChanged: (value) {
+                  if (value != null) _setSound(value);
+                },
+              ),
+            ),
+            IconButton(
+              tooltip: 'Play this sound',
+              onPressed: () => playReadySound(_sound),
+              icon: const Icon(Icons.volume_up_outlined),
+            ),
+          ],
+        ),
+      ],
     );
   }
 

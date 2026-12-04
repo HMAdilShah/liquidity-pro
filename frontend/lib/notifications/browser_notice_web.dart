@@ -7,7 +7,7 @@ extension type LiquidityAlerts._(JSObject _) implements JSObject {
   external JSPromise<JSString> enable();
   external JSString permission();
   external void ping();
-  external void sound();
+  external void sound(JSString name);
 }
 
 @JS('liquidityAlerts')
@@ -37,8 +37,8 @@ void pingAlertWorker() {
   liquidityAlerts?.ping();
 }
 
-void playReadySound() {
-  liquidityAlerts?.sound();
+void playReadySound([String name = 'chime']) {
+  liquidityAlerts?.sound(name.toJS);
 }
 
 void showSignalNotice(String title, String body) {

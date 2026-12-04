@@ -58,28 +58,49 @@
         if (registration.active) registration.active.postMessage({ type: "check" });
         return permission;
       },
-      sound: function () {
+      sound: function (name) {
         var Context = window.AudioContext || window.webkitAudioContext;
         if (!Context) return;
         var audio = window.liquidityAlerts._audio || new Context();
         window.liquidityAlerts._audio = audio;
         if (audio.state === "suspended") audio.resume();
-        function pop(frequency, at, length) {
+        function tone(frequency, at, length, type, peak) {
           var osc = audio.createOscillator();
           var gain = audio.createGain();
-          osc.type = "sine";
+          osc.type = type || "sine";
           osc.frequency.setValueAtTime(frequency, audio.currentTime + at);
-          osc.frequency.exponentialRampToValueAtTime(frequency * 1.5, audio.currentTime + at + length);
           gain.gain.setValueAtTime(0.0001, audio.currentTime + at);
-          gain.gain.exponentialRampToValueAtTime(0.12, audio.currentTime + at + 0.015);
+          gain.gain.exponentialRampToValueAtTime(peak || 0.08, audio.currentTime + at + 0.018);
           gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + at + length);
           osc.connect(gain);
           gain.connect(audio.destination);
           osc.start(audio.currentTime + at);
           osc.stop(audio.currentTime + at + length + 0.02);
         }
-        pop(620, 0, 0.09);
-        pop(880, 0.11, 0.14);
+        var choice = String(name || "chime");
+        if (choice === "bell") {
+          tone(880, 0, 0.55, "sine", 0.09);
+          tone(1760, 0, 0.32, "triangle", 0.025);
+          return;
+        }
+        if (choice === "rise") {
+          tone(523, 0, 0.14, "triangle", 0.07);
+          tone(659, 0.11, 0.14, "triangle", 0.07);
+          tone(784, 0.22, 0.26, "triangle", 0.08);
+          return;
+        }
+        if (choice === "knock") {
+          tone(196, 0, 0.07, "sine", 0.14);
+          tone(146, 0.16, 0.1, "sine", 0.11);
+          return;
+        }
+        if (choice === "calm") {
+          tone(392, 0, 0.42, "sine", 0.055);
+          tone(494, 0.1, 0.48, "sine", 0.04);
+          return;
+        }
+        tone(784, 0, 0.2, "sine", 0.08);
+        tone(1175, 0.13, 0.32, "sine", 0.065);
       },
       ping: function () {
         if (!("serviceWorker" in navigator)) return;
