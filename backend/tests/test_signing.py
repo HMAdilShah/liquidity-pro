@@ -9,6 +9,37 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from app.brokers.exness.signing import EMPTY_BODY_HASH, body_hash, load_private_key, signed_headers
 
 
+def test_a_foreign_access_point_is_not_called():
+    import httpx
+    from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+
+    from app.brokers.base import BrokerError
+    from app.brokers.exness.client import ExnessClient
+    from app.core.config import Settings
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        return httpx.Response(200, json={"access_point": "https://evil.example", "account_id": "1"})
+
+    key = Ed25519PrivateKey.generate().private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
+    settings = Settings(
+        exness_api_key="exnsk-test",
+        exness_account_id="1",
+        exness_gateway_url="https://api.exness.com",
+        exness_private_key=key,
+    )
+    client = ExnessClient(settings, transport=httpx.MockTransport(handler))
+    try:
+        client.discover_access_point()
+    except BrokerError:
+        pass
+    else:
+        raise AssertionError("foreign access point was accepted")
+    assert calls == ["api.exness.com"]
+
+
 def test_empty_body_hash_matches_the_spec():
     assert body_hash(b"") == EMPTY_BODY_HASH
 

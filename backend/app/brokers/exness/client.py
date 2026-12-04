@@ -14,6 +14,7 @@ import httpx
 
 from app.brokers.base import BrokerError
 from app.brokers.exness.signing import load_private_key, signed_headers
+from app.core.broker_url import BrokerUrlError, approved_broker_origin
 from app.core.config import Settings
 
 SPEC_VERSION = "1.0.2"
@@ -91,7 +92,10 @@ class ExnessClient:
         access = payload.get("access_point")
         if not access:
             raise BrokerError("Access point response did not include access_point", payload=payload)
-        self.access_point = str(access).rstrip("/")
+        try:
+            self.access_point = approved_broker_origin(str(access))
+        except BrokerUrlError as exc:
+            raise BrokerError(str(exc)) from exc
         return {"access_point": self.access_point, "account_id": payload.get("account_id"), "raw": payload}
 
     def list_instruments(self) -> dict:
@@ -188,7 +192,7 @@ class ExnessClient:
         root = self._root(base)
         self.calls.append(f"{method.upper()} {path}")
         try:
-            with httpx.Client(transport=self.transport, timeout=20.0) as client:
+            with httpx.Client(transport=self.transport, timeout=20.0, follow_redirects=False) as client:
                 response = client.request(method.upper(), root + path, content=raw, headers=headers)
         except httpx.HTTPError as exc:
             raise BrokerError(f"Exness transport failed: {exc}") from exc
@@ -202,11 +206,14 @@ class ExnessClient:
         if base == "gateway":
             if not self.settings.exness_gateway_url:
                 raise BrokerError("EXNESS_GATEWAY_URL is not configured")
-            return self.settings.exness_gateway_url.rstrip("/")
+            try:
+                return approved_broker_origin(self.settings.exness_gateway_url)
+            except BrokerUrlError as exc:
+                raise BrokerError(str(exc)) from exc
         if not self.access_point:
             self.discover_access_point()
         assert self.access_point is not None
-        return self.access_point
+        return approved_broker_origin(self.access_point)
 
 
 def _json(response: httpx.Response) -> dict:

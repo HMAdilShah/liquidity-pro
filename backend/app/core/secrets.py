@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+from app.core.broker_url import BrokerUrlError, approved_broker_origin
 from app.core.config import Settings, get_settings
 
 FIELDS = ("api_key", "account_id", "gateway_url", "private_key")
@@ -80,7 +81,10 @@ def update_saved_credentials(changes: dict[str, str | None], *, clear: bool = Fa
         if not text:
             continue
         if field == "gateway_url":
-            text = text.rstrip("/")
+            try:
+                text = approved_broker_origin(text)
+            except BrokerUrlError as exc:
+                raise ValueError(str(exc)) from exc
         current[field] = text
     if current:
         write_saved_credentials(current)
@@ -95,7 +99,10 @@ def broker_settings() -> Settings:
     if saved.get("account_id"):
         settings.exness_account_id = saved["account_id"]
     if saved.get("gateway_url"):
-        settings.exness_gateway_url = saved["gateway_url"]
+        try:
+            settings.exness_gateway_url = approved_broker_origin(saved["gateway_url"])
+        except BrokerUrlError:
+            settings.exness_gateway_url = ""
     if saved.get("private_key"):
         settings.exness_private_key = saved["private_key"]
     return settings

@@ -13,6 +13,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("SEED_DEMO_DATA", "1")
     monkeypatch.setenv("LIQUIDITYPRO_SECRETS_FILE", str(tmp_path / "exness_secrets.json"))
     monkeypatch.setenv("LIQUIDITYPRO_PUBLIC_FEED", "0")
+    monkeypatch.setenv("LIQUIDITYPRO_LOCAL_AUTH", "allow")
+    monkeypatch.delenv("CURSOR_APP_ID", raising=False)
     from app.services.live_feed import TAPE
 
     TAPE.quotes.clear()
@@ -185,7 +187,7 @@ def test_saved_exness_credentials_are_not_returned(client):
     secret = "local-only-private-key-value"
     saved = client.put(
         "/api/settings/exness",
-        json={"api_key": "key-id", "account_id": "10001", "gateway_url": "https://gateway.example/", "private_key": secret},
+        json={"api_key": "key-id", "account_id": "10001", "gateway_url": "https://api.exness.com/", "private_key": secret},
     )
     assert saved.status_code == 200
     encoded = saved.text
@@ -202,6 +204,38 @@ def test_saved_exness_credentials_are_not_returned(client):
     macro = client.get("/api/macro").json()
     assert macro["events"] == []
     assert macro["status"] == "unavailable"
+
+
+def test_unsigned_caller_cannot_change_broker_or_controls(client, monkeypatch):
+    monkeypatch.setenv("CURSOR_APP_ID", "app_test")
+    monkeypatch.delenv("LIQUIDITYPRO_LOCAL_AUTH", raising=False)
+    for path, kwargs in (
+        ("/api/settings/exness", {"json": {"gateway_url": "https://evil.example"}}),
+        ("/api/broker/discover", {}),
+        ("/api/execution/arm", {}),
+        ("/api/risk/kill-switch", {"params": {"enabled": True}}),
+        ("/api/research/promote", {"json": {"experiment_id": "missing", "approve": True}}),
+    ):
+        response = client.post(path, **kwargs) if path != "/api/settings/exness" else client.put(path, **kwargs)
+        assert response.status_code == 401
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/dashboard").status_code == 401
+
+
+def test_broker_address_must_be_an_exness_https_host(client):
+    secret = "local-only-private-key-value"
+    for gateway in ("http://127.0.0.1", "https://evil.example", "https://user:pass@api.exness.com", "https://api.exness.com.evil.com"):
+        rejected = client.put(
+            "/api/settings/exness",
+            json={"api_key": "key-id", "account_id": "10001", "gateway_url": gateway, "private_key": secret},
+        )
+        assert rejected.status_code == 422
+    saved = client.put(
+        "/api/settings/exness",
+        json={"api_key": "key-id", "account_id": "10001", "gateway_url": "https://api.exness.com/steal", "private_key": secret},
+    )
+    assert saved.status_code == 422
+    client.put("/api/settings/exness", json={"clear": True})
 
 
 def test_risk_update_caps_at_two_percent(client):

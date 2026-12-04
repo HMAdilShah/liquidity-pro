@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app import models  # noqa: F401
-from app.api.routes import router
+from app.api.routes import public_router, router
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.database.base import Base
@@ -72,6 +72,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.include_router(public_router, prefix="/api")
     app.include_router(router, prefix="/api")
 
     @app.middleware("http")

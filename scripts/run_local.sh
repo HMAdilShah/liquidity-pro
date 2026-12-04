@@ -22,4 +22,5 @@ fi
 
 mkdir -p backend/data
 cd backend
+export LIQUIDITYPRO_LOCAL_AUTH=allow
 exec .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port "${API_PORT:-8741}"

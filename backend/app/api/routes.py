@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.brokers.exness.client import ExnessClient
 from app.core.secrets import broker_settings, credential_status, update_saved_credentials
+from app.core.viewer import require_viewer, viewer_from_headers
 from app.services.live_feed import TAPE, paper_at_market
 from app.database.session import get_factory
 from app.models import Alert, AuditEvent, BacktestRun, Experiment, JournalEntry, Promotion, StrategyVersion
@@ -37,7 +38,8 @@ from app.services.workstation import (
     _risk,
 )
 
-router = APIRouter()
+public_router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_viewer)])
 
 
 def get_db():
@@ -159,7 +161,7 @@ def post_paper_market(body: PaperMarketBody, db: Session = Depends(get_db)) -> d
     return paper_at_market(db, body.instrument_id, body.side, body.volume)
 
 
-@router.get("/health")
+@public_router.get("/health")
 def health(request: Request) -> dict:
     flag = bool(getattr(request.app.state, "runtime", None) and request.app.state.runtime.automated_execution)
     return {
@@ -187,7 +189,10 @@ def get_exness_settings() -> dict:
 
 @router.put("/settings/exness")
 def put_exness_settings(body: ExnessSettingsBody, db: Session = Depends(get_db)) -> dict:
-    status = update_saved_credentials(body.model_dump(), clear=body.clear)
+    try:
+        status = update_saved_credentials(body.model_dump(), clear=body.clear)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     db.add(AuditEvent(category="broker", message="Exness credential status updated", payload={"configured": status["configured"], "present": status["present"]}))
     db.commit()
     return status
@@ -519,8 +524,13 @@ def get_analytics(db: Session = Depends(get_db)) -> dict:
     }
 
 
-@router.websocket("/ws")
+@public_router.websocket("/ws")
 async def stream(socket: WebSocket) -> None:
+    try:
+        viewer_from_headers(socket.headers)
+    except HTTPException:
+        await socket.close(code=1008)
+        return
     await socket.accept()
     await socket.send_json(
         {
