@@ -11,9 +11,10 @@ import '../core/widgets.dart';
 import '../notifications/browser_notice.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.api});
+  const HomePage({super.key, required this.api, this.style = 'liquidity'});
 
   final LiquidityApi api;
+  final String style;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -47,6 +48,20 @@ class _HomePageState extends State<HomePage> {
   }
 
   @override
+  void didUpdateWidget(HomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.style == widget.style) return;
+    _board = null;
+    _chart = null;
+    _backtest = null;
+    _backtestError = null;
+    _selected = null;
+    _sticky = const [];
+    _loading = true;
+    _load();
+  }
+
+  @override
   void dispose() {
     _refresh?.cancel();
     super.dispose();
@@ -56,7 +71,7 @@ class _HomePageState extends State<HomePage> {
     pingAlertWorker();
     try {
       final trail = _trail ? '1' : '0';
-      final board = await widget.api.getJson('/api/observer?trail=$trail');
+      final board = await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
       final rows = _rows(board);
       _noticeReady(rows);
       _dropExpired(rows);
@@ -68,7 +83,7 @@ class _HomePageState extends State<HomePage> {
           (rows.isEmpty ? null : rows.first['instrument_id']?.toString());
       Map<String, dynamic>? chart;
       if (preferred != null) {
-        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=M15&trail=$trail');
+        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=M15&trail=$trail&style=${widget.style}');
       }
       if (!mounted) return;
       setState(() {
@@ -111,6 +126,7 @@ class _HomePageState extends State<HomePage> {
         'spread': 0,
         'slippage': 0,
         'trail': _trail,
+        'style': widget.style,
       });
       if (!mounted) return;
       setState(() => _backtest = result);
@@ -128,7 +144,7 @@ class _HomePageState extends State<HomePage> {
     setState(() => _alertPermission = permission);
   }
 
-  String _tradeId(Map<String, dynamic> row) => '${row['instrument_id']}:${row['setup_time'] ?? row['entry']}';
+  String _tradeId(Map<String, dynamic> row) => '${widget.style}:${row['instrument_id']}:${row['setup_time'] ?? row['entry']}';
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
     var play = false;
@@ -592,9 +608,7 @@ class _HomePageState extends State<HomePage> {
         Text('$ready ready to place · ${rows.length} pairs', style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
         Text(
-          _board?['weekend'] == true
-              ? 'Weekend session. XAUUSD247 is the gold price that keeps printing. COMEX gold may be closed.'
-              : 'XAUUSD247 stays on the board for the weekend. A buy or sell plays a sound.',
+          _board?['instruction']?.toString() ?? 'You place the trade. Nothing is sent to a broker.',
           style: const TextStyle(color: Color(0xFF8B98A5)),
         ),
         const SizedBox(height: 8),
@@ -660,7 +674,7 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Backtest ${_selected ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text('Backtest ${_board?['style_label'] ?? ''} ${_selected ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700)),
               const SizedBox(height: 6),
               Text(_trail
                   ? 'The stop moves after TP1, then again after TP2. If one candle touches the stop and a target, it counts as a stop.'

@@ -43,10 +43,11 @@ export async function handle(request) {
   try {
     if (api[0] === "health") return json({ status: "ok", service: "liquiditypro", automated_execution: false, orders_sent: false });
     const trail = url.searchParams.get("trail") !== "0";
+    const style = deskStyle(url.searchParams.get("style"));
     if (api[0] === "dashboard") return json(await dashboard(trail));
     if (api[0] === "alerts") return json(await alerts(trail));
-    if (api[0] === "observer" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail));
-    if (api[0] === "observer") return json(await board(trail));
+    if (api[0] === "observer" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail, style));
+    if (api[0] === "observer") return json(await board(trail, style));
     if (api[0] === "charts" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail));
     if (api[0] === "scanner") return json(await scanner());
     if (request.method === "POST" && api[0] === "backtests") {
@@ -68,9 +69,28 @@ function isWeekend() {
   return day === "Sat" || day === "Sun";
 }
 
-async function board(trail = true) {
+function deskStyle(value) {
+  return value === "price" || value === "swing" ? value : "liquidity";
+}
+
+const DESK = {
+  liquidity: {
+    label: "Liquidity",
+    instruction: "You place every trade. This desk follows a liquidity sweep: price takes a prior high or low and closes back through it. Nothing is sent to a broker.",
+  },
+  price: {
+    label: "Price action",
+    instruction: "You place every trade. This desk follows a pin bar or an engulfing candle. Entry is that candle's close, and the stop sits beyond the candle. Nothing is sent to a broker.",
+  },
+  swing: {
+    label: "Swing trades",
+    instruction: "You place every trade. This desk follows a pullback to the last swing in the direction of the trend. The stop sits beyond that swing. Nothing is sent to a broker.",
+  },
+};
+
+async function board(trail = true, style = "liquidity") {
   const ids = Object.keys(FEEDS);
-  const rows = await mapPool(ids, 6, (id) => rowFor(id, trail));
+  const rows = await mapPool(ids, 6, (id) => rowFor(id, trail, style));
   rows.sort((a, b) => rank(b) - rank(a) || weekendBias(b) - weekendBias(a) || a.instrument_id.localeCompare(b.instrument_id));
   const ready = rows.filter((row) => (row.action === "BUY" || row.action === "SELL") && row.fresh);
   const follow = ready[0] ? { ...ready[0], headline: `Follow ${ready[0].action} ${ready[0].instrument_id}` } : null;
@@ -79,8 +99,10 @@ async function board(trail = true) {
   return {
     manual: true,
     orders_sent: false,
-    title: "Live observer",
-    instruction: "You place every trade. XAUUSD247 is the weekend gold price. A ready buy or sell is the one to place. Nothing is sent to a broker.",
+    title: DESK[style].label,
+    style,
+    style_label: DESK[style].label,
+    instruction: DESK[style].instruction,
     weekend: isWeekend(),
     trail,
     qualified: ready.length,
@@ -112,11 +134,15 @@ async function dashboard(trail = true) {
 }
 
 async function alerts(trail = true) {
-  const view = await board(trail);
-  const notices = view.rows
-    .filter((row) => (row.action === "BUY" || row.action === "SELL") && row.fresh)
-    .map((row) => ({
-      id: `${row.instrument_id}:${row.action}:${row.setup_time || row.candle_time}`,
+  const notices = [];
+  for (const style of ["liquidity", "price", "swing"]) {
+    const view = await board(trail, style);
+    for (const row of view.rows) {
+      if ((row.action !== "BUY" && row.action !== "SELL") || !row.fresh) continue;
+      notices.push({
+      id: `${style}:${row.instrument_id}:${row.action}:${row.setup_time || row.candle_time}`,
+      style,
+      desk: DESK[style].label,
       type: `signal_${String(row.action).toLowerCase()}`,
       instrument_id: row.instrument_id,
       action: row.action,
@@ -132,16 +158,18 @@ async function alerts(trail = true) {
       signal_label: row.candle_label,
       data_status: row.data_status,
       created_at: row.candle_time,
-    }));
+      });
+    }
+  }
   return { alerts: notices };
 }
 
-async function chart(id, timeframe, trail = true) {
+async function chart(id, timeframe, trail = true, style = "liquidity") {
   if (!Object.hasOwn(FEEDS, id)) {
     return { detail: "That symbol is not on the live observer.", manual: true, orders_sent: false };
   }
   const loaded = await load(id);
-  const decision = trailPlan(plan(loaded.bars), loaded.bars, trail);
+  const decision = trailPlan(planFor(loaded.bars, style), loaded.bars, trail);
   const shown = loaded.bars.slice(-96);
   const quote = {
     instrument_id: id,
@@ -171,9 +199,9 @@ async function chart(id, timeframe, trail = true) {
   };
 }
 
-async function rowFor(id, trail = true) {
+async function rowFor(id, trail = true, style = "liquidity") {
   const loaded = await load(id);
-  const decision = trailPlan(plan(loaded.bars), loaded.bars, trail);
+  const decision = trailPlan(planFor(loaded.bars, style), loaded.bars, trail);
   const fresh = loaded.status === "live" || loaded.status === "delayed";
   const action = fresh || decision.action === "NO_TRADE" || decision.action === "WAITING_FOR_CONFIRMATION" ? decision.action : "WAITING_FOR_CONFIRMATION";
   return {
@@ -209,7 +237,7 @@ async function rowFor(id, trail = true) {
     manage_aim: decision.manage_aim ?? decision.tp1,
     original_stop: decision.original_stop ?? decision.stop,
     plan: fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`,
-    record: trackRecord(loaded.bars, trail),
+    record: trackRecord(loaded.bars, trail, style),
     trail: decision.trail || null,
     orders_sent: false,
   };
@@ -406,6 +434,162 @@ function plan(bars) {
   };
 }
 
+function planFor(bars, style) {
+  if (style === "price") return pricePlan(bars);
+  if (style === "swing") return swingPlan(bars);
+  return plan(bars);
+}
+
+function priceSignal(bar, prev, atr) {
+  const range = Math.max(bar.high - bar.low, tick(bar.close));
+  const body = Math.abs(bar.close - bar.open);
+  const upper = bar.high - Math.max(bar.close, bar.open);
+  const lower = Math.min(bar.close, bar.open) - bar.low;
+  const prior = Math.abs(prev.close - prev.open);
+  const bullEngulf = bar.close > bar.open && prev.close < prev.open && bar.close >= prev.open && bar.open <= prev.close && body >= prior && range >= atr * 0.45;
+  const bearEngulf = bar.close < bar.open && prev.close > prev.open && bar.close <= prev.open && bar.open >= prev.close && body >= prior && range >= atr * 0.45;
+  const bullPin = lower >= Math.max(body, tick(bar.close)) * 2 && lower > upper && (bar.close - bar.low) / range >= 0.62 && bar.low < prev.low && range >= atr * 0.4;
+  const bearPin = upper >= Math.max(body, tick(bar.close)) * 2 && upper > lower && (bar.high - bar.close) / range >= 0.62 && bar.high > prev.high && range >= atr * 0.4;
+  if (bullEngulf || bullPin) return { direction: "bullish", pool: bar.close, extreme: bar.low, close: bar.close };
+  if (bearEngulf || bearPin) return { direction: "bearish", pool: bar.close, extreme: bar.high, close: bar.close };
+  return null;
+}
+
+function pricePlan(bars) {
+  const empty = base("NO_TRADE", null, "No pin bar or engulfing candle.");
+  if (bars.length < 20) return { ...empty, order_valid: false, manage_stage: "none" };
+  const closed = bars.slice(0, -1);
+  const last = closed[closed.length - 1];
+  const atr = averageRange(closed);
+  const pools = swings(closed, atr);
+  let setup = null;
+  for (let index = Math.max(5, closed.length - 8); index < closed.length; index += 1) {
+    const found = priceSignal(closed[index], closed[index - 1], atr);
+    if (!found) continue;
+    setup = { ...found, index, time: closed[index].time, reclaimed: true, projected: false };
+  }
+  if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, order_valid: false, manage_stage: "none", ...times(last.time) };
+  const recent = closed.length - 1 - setup.index <= 8;
+  return packSetup(setup, pools, atr, closed, last, recent, recent
+    ? "Price action is ready. Entry is the candle close, and the stop sits beyond that candle. You place the order. Nothing is sent."
+    : "The price-action candle is no longer fresh, so this is not a ready order.");
+}
+
+function wideSwings(bars, atr) {
+  const pools = [];
+  for (let index = 4; index < bars.length - 4; index += 1) {
+    const bar = bars[index];
+    const window = bars.slice(index - 4, index + 5);
+    if (window.every((item) => item.high <= bar.high)) pools.push({ index, price: bar.high, side: "BSL" });
+    if (window.every((item) => item.low >= bar.low)) pools.push({ index, price: bar.low, side: "SSL" });
+  }
+  const merged = [];
+  for (const pool of pools) {
+    const twin = merged.find((item) => item.side === pool.side && Math.abs(item.price - pool.price) <= atr * 0.2);
+    if (twin) twin.price = (twin.price + pool.price) / 2;
+    else merged.push({ ...pool });
+  }
+  return merged;
+}
+
+function swingSignal(slice, atr) {
+  const pools = wideSwings(slice, atr);
+  const lows = pools.filter((pool) => pool.side === "SSL");
+  const highs = pools.filter((pool) => pool.side === "BSL");
+  if (lows.length < 2 || highs.length < 2) return null;
+  const up = lows[lows.length - 1].price > lows[lows.length - 2].price && highs[highs.length - 1].price > highs[highs.length - 2].price;
+  const down = lows[lows.length - 1].price < lows[lows.length - 2].price && highs[highs.length - 1].price < highs[highs.length - 2].price;
+  const bar = slice[slice.length - 1];
+  if (up) {
+    const shelf = lows[lows.length - 1];
+    const near = bar.low <= shelf.price + atr * 0.3 && bar.low >= shelf.price - atr * 0.15 && bar.close > shelf.price && bar.close > bar.open;
+    if (near) return { direction: "bullish", pool: shelf.price, extreme: Math.min(bar.low, shelf.price), close: bar.close, pools };
+  }
+  if (down) {
+    const shelf = highs[highs.length - 1];
+    const near = bar.high >= shelf.price - atr * 0.3 && bar.high <= shelf.price + atr * 0.15 && bar.close < shelf.price && bar.close < bar.open;
+    if (near) return { direction: "bearish", pool: shelf.price, extreme: Math.max(bar.high, shelf.price), close: bar.close, pools };
+  }
+  return null;
+}
+
+function swingPlan(bars) {
+  const empty = base("NO_TRADE", null, "No pullback to the trend swing.");
+  if (bars.length < 30) return { ...empty, order_valid: false, manage_stage: "none" };
+  const closed = bars.slice(0, -1);
+  const last = closed[closed.length - 1];
+  let setup = null;
+  let pools = swings(closed, averageRange(closed));
+  for (let index = Math.max(20, closed.length - 8); index < closed.length; index += 1) {
+    const slice = closed.slice(0, index + 1);
+    const atr = averageRange(slice);
+    const found = swingSignal(slice, atr);
+    if (!found) continue;
+    pools = found.pools;
+    setup = { direction: found.direction, pool: found.pool, extreme: found.extreme, close: found.close, index, time: slice[slice.length - 1].time, reclaimed: true, projected: false };
+  }
+  if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, order_valid: false, manage_stage: "none", ...times(last.time) };
+  const recent = closed.length - 1 - setup.index <= 8;
+  const atr = averageRange(closed);
+  return packSetup(setup, pools, atr, closed, last, recent, recent
+    ? "The swing trade is ready. Entry is the trend swing, and the stop sits beyond it. You place the order. Nothing is sent."
+    : "The swing pullback is no longer fresh, so this is not a ready order.");
+}
+
+function packSetup(setup, pools, atr, closed, last, recent, text) {
+  const entry = setup.pool;
+  const placed = structureStop(setup, pools, atr);
+  const risk = placed.risk;
+  const riskPct = entry ? (risk / entry) * 100 : 0;
+  let targets = opposing(pools, setup.direction, entry, risk);
+  if (!targets[0] && placed.logical) {
+    const sign = setup.direction === "bullish" ? 1 : -1;
+    targets = [1, 1.6, 2.2].map((mult) => entry + sign * risk * mult);
+  }
+  const side = setup.direction === "bullish" ? "BUY" : "SELL";
+  const ready = recent && placed.logical && targets[0] != null;
+  const action = ready ? side : targets[0] != null ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
+  const message = ready ? `${action} ${text} Risk is ${riskPct.toFixed(2)}%.` : !placed.logical
+    ? `The stop would be ${riskPct.toFixed(2)}% away, so this is not called ready.`
+    : text;
+  return {
+    action,
+    instrument_id: null,
+    entry,
+    stop: placed.stop,
+    tp1: targets[0] || null,
+    tp2: targets[1] || null,
+    tp3: targets[2] || null,
+    rr1: !targets[0] || risk === 0 ? null : Math.abs(targets[0] - entry) / risk,
+    risk_percent: riskPct,
+    score: null,
+    score_is_probability: false,
+    data_timestamp: last.time,
+    data_status: "delayed",
+    source: "yahoo_finance",
+    rejection_reasons: action === "NO_TRADE" ? [{ code: "NO_PATTERN", message }] : [],
+    explanation: [message, "Orders are not sent."],
+    levels: {
+      entry,
+      stop: placed.stop,
+      tp1: targets[0] || null,
+      tp2: targets[1] || null,
+      tp3: targets[2] || null,
+      projected: false,
+      status: ready ? "ready" : "conditional",
+      evidence: "calculated",
+    },
+    markers: [{ time: setup.time, kind: "SWEEP", direction: setup.direction }],
+    liquidity: [],
+    fvgs: [],
+    order_blocks: [],
+    plan: message,
+    setup_time: setup.time,
+    order_valid: action === "BUY" || action === "SELL",
+    ...times(setup.time),
+  };
+}
+
 function progress(open, bar, trail) {
   const long = open.direction === "bullish";
   const stopHit = long ? bar.low <= open.stop : bar.high >= open.stop;
@@ -505,7 +689,7 @@ async function mapPool(items, limit, fn) {
   return out;
 }
 
-function collectTrades(bars, trail = true) {
+function collectTrades(bars, trail = true, style = "liquidity") {
   const trades = [];
   let open = null;
   for (let index = 20; index < bars.length; index += 1) {
@@ -525,7 +709,7 @@ function collectTrades(bars, trail = true) {
     }
     if (open) continue;
     const start = Math.max(0, index - 60);
-    const decision = plan(bars.slice(start, index + 1).concat([{ ...bar }]));
+    const decision = planFor(bars.slice(start, index + 1).concat([{ ...bar }]), style);
     if (decision.setup_time !== bar.time || !decision.order_valid || decision.tp1 == null) continue;
     open = {
       direction: decision.stop < decision.entry ? "bullish" : "bearish",
@@ -541,8 +725,8 @@ function collectTrades(bars, trail = true) {
   return { trades, open };
 }
 
-function trackRecord(bars, trail = true) {
-  const resolved = collectTrades(bars, trail);
+function trackRecord(bars, trail = true, style = "liquidity") {
+  const resolved = collectTrades(bars, trail, style);
   const record = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: resolved.open ? 1 : 0 };
   for (const trade of resolved.trades) {
     if (trade.sawTp1) {
@@ -588,8 +772,11 @@ async function runBacktest(body) {
   const spread = Number(body.spread);
   const slippage = Number(body.slippage);
   const cost = (Number.isFinite(spread) ? Math.abs(spread) : 0) + (Number.isFinite(slippage) ? Math.abs(slippage) : 0);
-  const resolved = collectTrades(bars, body.trail !== false && body.trail !== 0 && body.trail !== "0");
+  const style = deskStyle(body && body.style);
+  const trailing = body.trail !== false && body.trail !== 0 && body.trail !== "0";
+  const resolved = collectTrades(bars, trailing, style);
   const trades = resolved.trades.map((trade) => {
+    const long = trade.direction === "bullish";
     const percent = outcomePercent(trade);
     return {
       direction: long ? "long" : "short",
@@ -613,7 +800,7 @@ async function runBacktest(body) {
       percent: null,
     });
   }
-  const record = trackRecord(bars);
+  const record = trackRecord(bars, trailing, style);
   const closed = trades.filter((trade) => trade.pnl != null);
   const wins = closed.filter((trade) => trade.pnl > 0);
   let equity = 0;

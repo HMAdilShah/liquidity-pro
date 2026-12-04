@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import uuid
 from datetime import datetime, timezone
 
@@ -64,6 +66,8 @@ class BacktestBody(BaseModel):
     timeframe: str = "M15"
     spread: float = 0.2
     slippage: float = 0.02
+    style: str = "liquidity"
+    trail: bool = True
 
 
 class ReplayBody(BaseModel):
@@ -230,13 +234,41 @@ def discover(db: Session = Depends(get_db)) -> dict:
     return {"connected": True, "discovered": True, "access_point": access["access_point"], "instruments": sorted(names), **info}
 
 
+def _js_desk(path: str, method: str = "GET", payload: dict | None = None) -> dict:
+    raw = "" if payload is None else json.dumps(payload)
+    script = """
+import { handle } from "/agent/repos/tmp-7f6edce67cb3f3f8/site/lib/observer.js";
+const [href, method, body] = process.argv.slice(1);
+const res = await handle(new Request(href, { method, headers: { "content-type": "application/json" }, body: method === "GET" ? undefined : body }));
+process.stdout.write(await res.text());
+"""
+    try:
+        completed = subprocess.run(
+            ["node", "--input-type=module", "-e", script, f"https://app.local{path}", method, raw],
+            capture_output=True,
+            text=True,
+            timeout=40,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(status_code=502, detail="The public prices could not be read.") from exc
+    if completed.returncode != 0 or not completed.stdout.strip():
+        raise HTTPException(status_code=502, detail="The public prices could not be read.")
+    return json.loads(completed.stdout)
+
+
 @router.get("/observer")
-def get_observer(db: Session = Depends(get_db)) -> dict:
+def get_observer(style: str = "liquidity", trail: str = "1", db: Session = Depends(get_db)) -> dict:
+    if style in {"price", "swing"}:
+        return _js_desk(f"/api/observer?style={style}&trail={trail}")
     return observer_board(db)
 
 
 @router.get("/observer/{instrument_id}")
-def get_observer_chart(instrument_id: str, timeframe: str = "M15", db: Session = Depends(get_db)) -> dict:
+def get_observer_chart(instrument_id: str, timeframe: str = "M15", style: str = "liquidity", trail: str = "1", db: Session = Depends(get_db)) -> dict:
+    if style in {"price", "swing"}:
+        safe_timeframe = timeframe if timeframe in {"M15", "H1", "H4"} else "M15"
+        return _js_desk(f"/api/observer/{instrument_id}?timeframe={safe_timeframe}&style={style}&trail={trail}")
     try:
         return observer_chart(db, instrument_id, timeframe)
     except KeyError:
@@ -260,6 +292,8 @@ def get_scanner(db: Session = Depends(get_db)) -> dict:
 
 @router.post("/backtests")
 def post_backtest(body: BacktestBody, db: Session = Depends(get_db)) -> dict:
+    if body.style in {"price", "swing"}:
+        return _js_desk("/api/backtests", "POST", {"instrument_id": body.instrument_id, "timeframe": body.timeframe, "spread": 0, "slippage": 0, "trail": body.trail, "style": body.style})
     try:
         return run_research_backtest(db, body.instrument_id, body.timeframe, body.spread, body.slippage)
     except KeyError:
