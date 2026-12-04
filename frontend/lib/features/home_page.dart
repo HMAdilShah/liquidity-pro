@@ -145,7 +145,7 @@ class _HomePageState extends State<HomePage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 980;
-        final follow = shown == null ? const <Widget>[] : _follow(shown);
+        final follow = shown == null ? const <Widget>[] : _follow(shown, (_board?['record'] as Map?)?.cast<String, dynamic>());
         final chart = _chartPanel();
         final tools = _tools(shown, rows);
         if (!wide) {
@@ -178,7 +178,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  List<Widget> _follow(Map<String, dynamic> shown) {
+  List<Widget> _follow(Map<String, dynamic> shown, Map<String, dynamic>? overall) {
     final action = shown['action']?.toString();
     final ready = action == 'BUY' || action == 'SELL';
     final entry = shown['entry'];
@@ -212,7 +212,49 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       const SizedBox(height: 12),
+      _recordCard(shown['instrument_id']?.toString() ?? '', (shown['record'] as Map?)?.cast<String, dynamic>(), overall),
+      const SizedBox(height: 12),
     ];
+  }
+
+  Widget _recordCard(String symbol, Map<String, dynamic>? record, Map<String, dynamic>? overall) {
+    final item = record ?? const <String, dynamic>{};
+    final all = overall ?? const <String, dynamic>{};
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('$symbol track record', style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 16,
+            runSpacing: 8,
+            children: [
+              _count('Stops hit', item['sl'], const Color(0xFFFF5D73)),
+              _count('Targets hit', item['tp'], const Color(0xFF3DD68C)),
+              _count('TP1', item['tp1'], const Color(0xFF3DD68C)),
+              _count('TP2', item['tp2'], const Color(0xFF7DCEA0)),
+              _count('TP3', item['tp3'], const Color(0xFF5DADE2)),
+              _count('Still open', item['open'], const Color(0xFFD4A853)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('All symbols: ${pretty(all['sl'])} stops hit, ${pretty(all['tp'])} targets hit.'),
+          const SizedBox(height: 4),
+          const Text('A target is the furthest of TP1, TP2, and TP3 reached before the stop. If one candle touches both, it counts as a stop.'),
+        ],
+      ),
+    );
+  }
+
+  Widget _count(String label, Object? value, Color color) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)),
+        Text(pretty(value ?? 0), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+      ],
+    );
   }
 
   Widget _level(String name, Object? price, Object? entry, Color color) {
@@ -290,6 +332,8 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(height: 10),
                 Text('Data ${_backtest!['data_status']}'),
                 Text('Trades ${pretty(metrics['total_trades'])}    closed ${pretty(metrics['closed_trades'])}'),
+                Text('Stops hit ${pretty(metrics['sl_hit'])}    targets hit ${pretty(metrics['tp_hit'])}'),
+                Text('TP1 ${pretty(metrics['tp1_hit'])}    TP2 ${pretty(metrics['tp2_hit'])}    TP3 ${pretty(metrics['tp3_hit'])}'),
                 Text('Win rate ${_rate(metrics['win_rate'])}    expectancy ${pretty(metrics['expectancy'])}'),
                 Text('Net ${pretty(metrics['net_profit'])}    max drawdown ${_rate(metrics['max_drawdown_fraction'])}'),
                 if (metrics['ratio_note'] != null) Text(metrics['ratio_note'].toString()),

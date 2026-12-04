@@ -282,6 +282,7 @@ def _manual_row(db: Session, instrument_id: str) -> dict:
         "tp3": payload.get("tp3"),
         "plan": plan,
         "signal_label": _candle_label(payload.get("data_timestamp")),
+        "record": _track_record(_candles(db, instrument_id, "M15")[0]),
         "orders_sent": False,
     }
 
@@ -318,6 +319,7 @@ def observer_board(db: Session) -> dict:
         "drawn": drawn,
         "ready": ready,
         "rows": rows,
+        "record": _sum_records(rows),
     }
 
 
@@ -721,6 +723,125 @@ def dashboard(db: Session, runtime: dict) -> dict:
         "order_book": {"status": "unavailable", "reason": "No order-book feed is connected."},
         "system": {"ok": True, "automated_execution_default": False},
     }
+
+
+def _sum_records(rows: list[dict]) -> dict:
+    total = {"sl": 0, "tp": 0, "tp1": 0, "tp2": 0, "tp3": 0, "open": 0}
+    for row in rows:
+        record = row.get("record") or {}
+        for key in total:
+            total[key] += int(record.get(key) or 0)
+    return total
+
+
+def _track_record(candles: list) -> dict:
+    bars = [
+        {"time": candle.time.isoformat(), "open": candle.open, "high": candle.high, "low": candle.low, "close": candle.close}
+        for candle in candles
+    ]
+    trades: list[dict] = []
+    open_trade = None
+    for index in range(20, len(bars)):
+        bar = bars[index]
+        if open_trade is not None:
+            outcome = _touch(open_trade, bar)
+            if outcome:
+                trades.append(outcome)
+                open_trade = None
+        if open_trade is not None:
+            continue
+        window = bars[max(0, index - 60) : index + 1]
+        decision = _sweep_plan(window + [{**bar}])
+        if decision.get("setup_time") != bar["time"] or decision.get("entry") is None or decision.get("stop") is None or decision.get("tp1") is None:
+            continue
+        open_trade = {
+            "direction": "bullish" if decision["stop"] < decision["entry"] else "bearish",
+            "entry": decision["entry"],
+            "stop": decision["stop"],
+            "tp1": decision["tp1"],
+            "tp2": decision["tp2"],
+            "tp3": decision["tp3"],
+        }
+    record = {"sl": 0, "tp": 0, "tp1": 0, "tp2": 0, "tp3": 0, "open": 1 if open_trade else 0}
+    for status in trades:
+        if status == "sl":
+            record["sl"] += 1
+        elif status in {"tp1", "tp2", "tp3"}:
+            record["tp"] += 1
+            record[status] += 1
+    return record
+
+
+def _touch(trade: dict, bar: dict) -> str | None:
+    long = trade["direction"] == "bullish"
+    stop_hit = bar["low"] <= trade["stop"] if long else bar["high"] >= trade["stop"]
+    if stop_hit:
+        return "sl"
+
+    def reached(price: float | None) -> bool:
+        if price is None:
+            return False
+        return bar["high"] >= price if long else bar["low"] <= price
+
+    if reached(trade.get("tp3")):
+        return "tp3"
+    if reached(trade.get("tp2")):
+        return "tp2"
+    if reached(trade.get("tp1")):
+        return "tp1"
+    return None
+
+
+def _sweep_plan(bars: list[dict]) -> dict:
+    if len(bars) < 20:
+        return {}
+    closed = bars[:-1]
+    last = closed[-1]
+    ranges = [bar["high"] - bar["low"] for bar in closed[-14:]]
+    atr = max(sum(ranges) / max(len(ranges), 1), _tick(last["close"]))
+    pools = []
+    for index in range(2, len(closed) - 2):
+        bar = closed[index]
+        sample = closed[index - 2 : index + 3]
+        if all(item["high"] <= bar["high"] for item in sample):
+            pools.append({"index": index, "price": bar["high"], "side": "BSL"})
+        if all(item["low"] >= bar["low"] for item in sample):
+            pools.append({"index": index, "price": bar["low"], "side": "SSL"})
+    merged = []
+    for pool in pools:
+        twin = next((item for item in merged if item["side"] == pool["side"] and abs(item["price"] - pool["price"]) <= atr * 0.15), None)
+        if twin:
+            twin["price"] = (twin["price"] + pool["price"]) / 2
+        else:
+            merged.append(dict(pool))
+    setup = None
+    for index in range(5, len(closed)):
+        bar = closed[index]
+        for pool in merged:
+            if pool["index"] >= index or index - pool["index"] > 48:
+                continue
+            if pool["side"] == "BSL" and bar["high"] > pool["price"] and bar["close"] < pool["price"]:
+                setup = {"direction": "bearish", "pool": pool["price"], "extreme": bar["high"], "time": bar["time"]}
+            if pool["side"] == "SSL" and bar["low"] < pool["price"] and bar["close"] > pool["price"]:
+                setup = {"direction": "bullish", "pool": pool["price"], "extreme": bar["low"], "time": bar["time"]}
+    if setup is None:
+        return {}
+    buffer = max(atr * 0.1, _tick(last["close"]))
+    entry = setup["pool"]
+    stop = setup["extreme"] - buffer if setup["direction"] == "bullish" else setup["extreme"] + buffer
+    risk = abs(entry - stop)
+    side = "BSL" if setup["direction"] == "bullish" else "SSL"
+    picks = [pool["price"] for pool in merged if pool["side"] == side and (pool["price"] >= entry + risk * 0.2 if setup["direction"] == "bullish" else pool["price"] <= entry - risk * 0.2)]
+    picks.sort(reverse=setup["direction"] != "bullish")
+    return {"setup_time": setup["time"], "entry": entry, "stop": stop, "tp1": picks[0] if picks else None, "tp2": picks[1] if len(picks) > 1 else None, "tp3": picks[2] if len(picks) > 2 else None}
+
+
+def _tick(price: float) -> float:
+    if price >= 100:
+        return 0.01
+    if price >= 10:
+        return 0.001
+    return 0.00001
 
 
 def _candle_label(stamp) -> str | None:

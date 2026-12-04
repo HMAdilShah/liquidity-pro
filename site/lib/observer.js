@@ -58,6 +58,7 @@ async function board() {
     drawn,
     ready,
     rows,
+    record: sumRecords(rows),
   };
 }
 
@@ -171,8 +172,18 @@ async function rowFor(id) {
     note: FEEDS[id].note,
     fresh,
     plan: fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`,
+    record: trackRecord(loaded.bars),
     orders_sent: false,
   };
+}
+
+function sumRecords(rows) {
+  const total = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: 0 };
+  for (const row of rows) {
+    const record = row.record || {};
+    for (const key of Object.keys(total)) total[key] += record[key] || 0;
+  }
+  return total;
 }
 
 function rank(row) {
@@ -326,6 +337,59 @@ function plan(bars) {
   };
 }
 
+function touch(open, bar) {
+  const long = open.direction === "bullish";
+  const stopHit = long ? bar.low <= open.stop : bar.high >= open.stop;
+  if (stopHit) return "sl";
+  const reached = (price) => price != null && isFinite(price) && (long ? bar.high >= price : bar.low <= price);
+  if (reached(open.tp3)) return "tp3";
+  if (reached(open.tp2)) return "tp2";
+  if (reached(open.tp1)) return "tp1";
+  return null;
+}
+
+function collectTrades(bars) {
+  const trades = [];
+  let open = null;
+  for (let index = 20; index < bars.length; index += 1) {
+    const bar = bars[index];
+    if (open) {
+      const outcome = touch(open, bar);
+      if (outcome) {
+        trades.push({ ...open, status: outcome });
+        open = null;
+      }
+    }
+    if (open) continue;
+    const start = Math.max(0, index - 60);
+    const decision = plan(bars.slice(start, index + 1).concat([{ ...bar }]));
+    if (decision.setup_time !== bar.time || decision.entry == null || decision.stop == null || decision.tp1 == null) continue;
+    open = {
+      direction: decision.stop < decision.entry ? "bullish" : "bearish",
+      entry: decision.entry,
+      stop: decision.stop,
+      tp1: decision.tp1,
+      tp2: decision.tp2,
+      tp3: decision.tp3,
+      time: bar.time,
+    };
+  }
+  return { trades, open };
+}
+
+function trackRecord(bars) {
+  const resolved = collectTrades(bars);
+  const record = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: resolved.open ? 1 : 0 };
+  for (const trade of resolved.trades) {
+    if (trade.status === "sl") record.sl += 1;
+    else if (trade.status === "tp1" || trade.status === "tp2" || trade.status === "tp3") {
+      record.tp += 1;
+      record[trade.status] += 1;
+    }
+  }
+  return record;
+}
+
 async function runBacktest(body) {
   const id = body && body.instrument_id;
   if (!Object.hasOwn(FEEDS, id)) {
@@ -343,48 +407,33 @@ async function runBacktest(body) {
   const spread = Number(body.spread);
   const slippage = Number(body.slippage);
   const cost = (Number.isFinite(spread) ? Math.abs(spread) : 0) + (Number.isFinite(slippage) ? Math.abs(slippage) : 0);
-  const trades = [];
-  let open = null;
-  for (let index = 20; index < bars.length; index += 1) {
-    const window = bars.slice(0, index + 1);
-    const bar = window[window.length - 1];
-    if (open) {
-      const long = open.direction === "bullish";
-      const stopHit = long ? bar.low <= open.stop : bar.high >= open.stop;
-      const targetHit = open.target == null ? false : long ? bar.high >= open.target : bar.low <= open.target;
-      if (stopHit || targetHit) {
-        const exit = stopHit ? open.stop : open.target;
-        const raw = long ? exit - open.entry : open.entry - exit;
-        trades.push({
-          direction: long ? "long" : "short",
-          strategy_entry: open.entry,
-          stop: open.stop,
-          target: open.target,
-          status: stopHit ? "stopped" : "target",
-          pnl: raw - cost,
-          percent: open.entry ? ((long ? exit - open.entry : open.entry - exit) / open.entry) * 100 : null,
-        });
-        open = null;
-      }
-    }
-    if (open) continue;
-    const decision = plan(window.concat([{ ...bar }]));
-    const sweptNow = decision.setup_time === bar.time && decision.entry != null && decision.stop != null && decision.tp1 != null;
-    if (!sweptNow) continue;
-    open = { direction: decision.levels && decision.levels.status ? (decision.entry < decision.stop ? "bearish" : "bullish") : "bullish", entry: decision.entry, stop: decision.stop, target: decision.tp1 };
-    open.direction = decision.stop < decision.entry ? "bullish" : "bearish";
-  }
-  if (open) {
+  const resolved = collectTrades(bars);
+  const trades = resolved.trades.map((trade) => {
+    const long = trade.direction === "bullish";
+    const exit = trade.status === "sl" ? trade.stop : trade[trade.status];
+    const raw = exit == null ? null : long ? exit - trade.entry : trade.entry - exit;
+    return {
+      direction: long ? "long" : "short",
+      strategy_entry: trade.entry,
+      stop: trade.stop,
+      target: trade.tp1,
+      status: trade.status === "sl" ? "stopped" : trade.status,
+      pnl: raw == null ? null : raw - cost,
+      percent: raw == null || !trade.entry ? null : (raw / trade.entry) * 100,
+    };
+  });
+  if (resolved.open) {
     trades.push({
-      direction: open.direction === "bullish" ? "long" : "short",
-      strategy_entry: open.entry,
-      stop: open.stop,
-      target: open.target,
+      direction: resolved.open.direction === "bullish" ? "long" : "short",
+      strategy_entry: resolved.open.entry,
+      stop: resolved.open.stop,
+      target: resolved.open.tp1,
       status: "open",
       pnl: null,
       percent: null,
     });
   }
+  const record = trackRecord(bars);
   const closed = trades.filter((trade) => trade.pnl != null);
   const wins = closed.filter((trade) => trade.pnl > 0);
   let equity = 0;
@@ -410,13 +459,20 @@ async function runBacktest(body) {
       net_profit: closed.length ? equity : null,
       max_drawdown_fraction: peak > 0 ? maxDrop / peak : equity < 0 ? 1 : 0,
       ratio_note: "Win rate is closed targets divided by closed trades. A result on public prices is not a promise of profit.",
+      sl_hit: record.sl,
+      tp_hit: record.tp,
+      tp1_hit: record.tp1,
+      tp2_hit: record.tp2,
+      tp3_hit: record.tp3,
     },
+    record,
     trades: trades.slice(-8).reverse(),
     warnings: loaded.status === "unavailable" ? ["The public prices could not be read."] : [],
     assumptions: [
       "Prices are Yahoo Finance, not an Exness quote.",
-      "Each trade uses the sweep plan: entry at the swept level, stop beyond the wick, and the first target.",
-      "If one candle touches both the stop and the target, the stop is filled.",
+      "Each trade uses the sweep plan: entry at the swept level, stop beyond the wick, and TP1, TP2, and TP3.",
+      "The track record counts a stop when price hits SL, and a target at the furthest of TP1, TP2, or TP3 reached before the stop.",
+      "If one candle touches both the stop and a target, it counts as a stop.",
       "No order is sent.",
     ],
   };
