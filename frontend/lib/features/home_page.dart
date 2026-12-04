@@ -413,6 +413,10 @@ class _HomePageState extends State<HomePage> {
       ),
       const SizedBox(height: 8),
       Text(shown['plan']?.toString() ?? 'You place this trade yourself. No order is sent.'),
+      if (widget.style == 'liquidity' && shown['heatmap'] is List && (shown['heatmap'] as List).isNotEmpty) ...[
+        const SizedBox(height: 12),
+        _heatmap(shown),
+      ],
       const SizedBox(height: 12),
       Wrap(
         spacing: 8,
@@ -429,6 +433,51 @@ class _HomePageState extends State<HomePage> {
       _recordCard(shown['instrument_id']?.toString() ?? '', (shown['record'] as Map?)?.cast<String, dynamic>(), overall),
       const SizedBox(height: 12),
     ];
+  }
+
+  Widget _heatmap(Map<String, dynamic> shown) {
+    final raw = shown['heatmap'];
+    final levels = raw is List ? raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList() : <Map<String, dynamic>>[];
+    if (levels.isEmpty) {
+      return const Text('The liquidity heatmap has no stacked level on this symbol yet.');
+    }
+    final entry = shown['entry'];
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Liquidity heatmap', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          const Text('Brighter levels were touched more often. A ready trade sweeps one of the hotter levels, not a single swing.'),
+          const SizedBox(height: 8),
+          for (final level in levels)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Text(
+                '${level['side'] == 'BSL' ? 'Buy-side' : 'Sell-side'}  ${pretty(level['price'])}  ·  ${pretty(level['touches'])} touches${_heatMark(level, entry)}',
+                style: TextStyle(
+                  fontWeight: _nearEntry(level['price'], entry) ? FontWeight.w700 : FontWeight.w400,
+                  color: _nearEntry(level['price'], entry) ? const Color(0xFFD4A853) : const Color(0xFFC5CED6),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _touchLine(Object? value) {
+    final count = value is num ? value.round() : 0;
+    return 'Heatmap · $count ${count == 1 ? 'touch' : 'touches'}';
+  }
+
+  bool _nearEntry(Object? price, Object? entry) {
+    if (price is! num || entry is! num || entry == 0) return false;
+    return (price - entry).abs() / entry.abs() < 0.0008;
+  }
+
+  String _heatMark(Map<String, dynamic> level, Object? entry) {
+    return _nearEntry(level['price'], entry) ? '  ·  swept level' : '';
   }
 
   Widget _recordCard(String symbol, Map<String, dynamic>? record, Map<String, dynamic>? overall) {
@@ -628,6 +677,8 @@ class _HomePageState extends State<HomePage> {
                     children: [
                       Text('${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}', style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12)),
                       Text(_appearedLabel(row), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                      if (row['style'] == 'liquidity' && row['heat_touches'] != null)
+                        Text(_touchLine(row['heat_touches']), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
                       Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700)),
                     ],
                   ),

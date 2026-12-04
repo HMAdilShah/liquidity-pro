@@ -93,7 +93,7 @@ function deskStyle(value) {
 const DESK = {
   liquidity: {
     label: "Liquidity",
-    instruction: "You place every trade. This desk follows a liquidity sweep: price takes a prior high or low and closes back through it. Nothing is sent to a broker.",
+    instruction: "You place every trade. This desk follows a liquidity sweep where the heatmap shows stacked liquidity, then a close back through that level. Nothing is sent to a broker.",
   },
   price: {
     label: "Price action",
@@ -334,6 +334,9 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     setup_time: decision.setup_time,
     signal_pkt: decision.signal_pkt,
     signal_label: decision.signal_label,
+    heat: decision.heat ?? null,
+    heat_touches: decision.heat_touches ?? null,
+    heatmap: style === "liquidity" ? decision.heatmap || [] : [],
     price: loaded.price,
     quote_status: loaded.status,
     vendor_symbol: FEEDS[id].vendor,
@@ -457,18 +460,24 @@ function plan(bars) {
   const last = closed[closed.length - 1];
   const atr = averageRange(closed);
   const pools = swings(closed, atr);
+  applyHeat(closed, pools, atr);
   let setup = null;
   for (let index = 5; index < closed.length; index += 1) {
     const bar = closed[index];
+    let swept = null;
     for (const pool of pools) {
       if (pool.index >= index || index - pool.index > 48) continue;
+      let candidate = null;
       if (pool.side === "BSL" && bar.high > pool.price) {
-        setup = { direction: "bearish", pool: pool.price, extreme: bar.high, close: bar.close, index, time: bar.time, reclaimed: bar.close < pool.price, projected: false };
+        candidate = { direction: "bearish", pool: pool.price, extreme: bar.high, close: bar.close, index, time: bar.time, reclaimed: bar.close < pool.price, projected: false, heat: pool.heat || 0, touches: pool.touches || 1, side: pool.side };
       }
       if (pool.side === "SSL" && bar.low < pool.price) {
-        setup = { direction: "bullish", pool: pool.price, extreme: bar.low, close: bar.close, index, time: bar.time, reclaimed: bar.close > pool.price, projected: false };
+        candidate = { direction: "bullish", pool: pool.price, extreme: bar.low, close: bar.close, index, time: bar.time, reclaimed: bar.close > pool.price, projected: false, heat: pool.heat || 0, touches: pool.touches || 1, side: pool.side };
       }
+      if (!candidate) continue;
+      if (!swept || candidate.heat > swept.heat || (candidate.heat === swept.heat && candidate.touches > swept.touches)) swept = candidate;
     }
+    if (swept) setup = swept;
   }
   if (!setup) {
     const ssl = [...pools].reverse().find((pool) => pool.side === "SSL");
@@ -502,11 +511,15 @@ function plan(bars) {
   const held = heldDistance >= atr * 0.08;
   const recent = !setup.projected && closed.length - 1 - setup.index <= 8;
   const side = setup.direction === "bullish" ? "BUY" : "SELL";
-  const ready = recent && held && depthOk && placed.logical && targets[0] != null;
+  const qualified = recent && held && depthOk && placed.logical && targets[0] != null;
+  const hot = heatAllows(pools, setup);
+  const ready = qualified && hot;
   const action = ready ? side : targets[0] != null ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
   const text = action === "BUY" || action === "SELL"
-    ? `${action} is ready to place. The stop is beyond the swept support, ${riskPct.toFixed(2)}% from entry. That clears the shelf. It is not a wide stop. You place the order. Nothing is sent.`
-    : !placed.logical
+    ? `${action} is ready to place. The heatmap marks this level as stacked liquidity, ${(setup.touches || 1) === 1 ? "1 touch" : `${setup.touches} touches`}. The stop is beyond the swept support, ${riskPct.toFixed(2)}% from entry. You place the order. Nothing is sent.`
+    : qualified && !hot
+      ? "Price swept a level, but the heatmap is cold there, so this is not called ready."
+      : !placed.logical
       ? `The support stop would be ${riskPct.toFixed(2)}% away, so this is not called ready.`
       : action === "WAITING_FOR_CONFIRMATION"
         ? "Entry, stop, and targets are drawn from the swept support. The rejection is not clean enough to call ready."
@@ -545,6 +558,9 @@ function plan(bars) {
     fvgs: [],
     order_blocks: [],
     plan: text,
+    heat: setup.heat ?? null,
+    heat_touches: setup.touches ?? null,
+    heatmap: [...pools].sort((a, b) => (b.heat || 0) - (a.heat || 0)).slice(0, 6).map((pool) => ({ price: pool.price, side: pool.side, heat: pool.heat || 0, touches: pool.touches || 1 })),
     setup_time: setup.projected ? null : setup.time,
     order_valid: action === "BUY" || action === "SELL",
     ...times(setup.time),
@@ -1036,6 +1052,42 @@ function tick(price) {
   return 0.00001;
 }
 
+function applyHeat(bars, pools, atr) {
+  const window = bars.slice(-80);
+  const last = Math.max(window.length - 1, 1);
+  for (const pool of pools) {
+    let wick = 0;
+    let volume = 0;
+    for (let index = 0; index < window.length; index += 1) {
+      const bar = window[index];
+      const band = atr * 0.15;
+      const touched = pool.side === "BSL"
+        ? bar.high >= pool.price - band && bar.high <= pool.price + band * 1.4
+        : bar.low <= pool.price + band && bar.low >= pool.price - band * 1.4;
+      if (!touched) continue;
+      const recency = 0.45 + 0.55 * (index / last);
+      wick += recency;
+      volume += (bar.volume || 0) * recency;
+    }
+    pool.wick = wick;
+    pool.rawVolume = volume;
+  }
+  const maxWick = Math.max(1, ...pools.map((pool) => pool.wick || 0));
+  const maxVol = Math.max(1, ...pools.map((pool) => pool.rawVolume || 0));
+  for (const pool of pools) {
+    pool.heat = (pool.touches || 1) + ((pool.wick || 0) / maxWick) * 2 + ((pool.rawVolume || 0) / maxVol);
+  }
+}
+
+function heatAllows(pools, setup) {
+  if (setup.projected) return true;
+  const side = setup.direction === "bullish" ? "SSL" : "BSL";
+  const heats = pools.filter((pool) => pool.side === side && pool.index < setup.index).map((pool) => pool.heat || 0).sort((a, b) => a - b);
+  if (!heats.length) return true;
+  const cutoff = heats[Math.min(heats.length - 1, Math.floor((heats.length - 1) * 0.6))];
+  return (setup.heat || 0) >= cutoff;
+}
+
 function swings(bars, atr) {
   const pools = [];
   for (let index = 2; index < bars.length - 2; index += 1) {
@@ -1048,8 +1100,10 @@ function swings(bars, atr) {
   const merged = [];
   for (const pool of pools) {
     const twin = merged.find((item) => item.side === pool.side && Math.abs(item.price - pool.price) <= atr * 0.15);
-    if (twin) twin.price = (twin.price + pool.price) / 2;
-    else merged.push({ ...pool });
+    if (twin) {
+      twin.touches = (twin.touches || 1) + 1;
+      twin.price = (twin.price + pool.price) / 2;
+    } else merged.push({ ...pool, touches: 1 });
   }
   return merged;
 }
