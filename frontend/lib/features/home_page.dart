@@ -11,11 +11,12 @@ import '../core/widgets.dart';
 import '../notifications/browser_notice.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.api, this.style = 'liquidity', this.onStyle});
+  const HomePage({super.key, required this.api, this.style = 'liquidity', this.onStyle, this.enabled = const {'liquidity', 'price', 'swing'}});
 
   final LiquidityApi api;
   final String style;
   final ValueChanged<String>? onStyle;
+  final Set<String> enabled;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -56,6 +57,9 @@ class _HomePageState extends State<HomePage> {
   @override
   void didUpdateWidget(HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled != widget.enabled) {
+      _sticky = _sticky.where(_deskEnabled).toList();
+    }
     if (oldWidget.style == widget.style) return;
     _board = null;
     _chart = null;
@@ -161,8 +165,10 @@ class _HomePageState extends State<HomePage> {
     final sticky = <Map<String, dynamic>>[];
     for (final row in rows) {
       final action = row['action']?.toString();
+      if (!_deskEnabled(row)) continue;
       if (action != 'BUY' && action != 'SELL') continue;
       if (row['fresh'] != true) continue;
+      if (row['order_valid'] == false) continue;
       final id = _tradeId(row);
       if (!_dismissed.contains(id)) sticky.add(row);
       if (_heard.contains(id)) continue;
@@ -208,18 +214,16 @@ class _HomePageState extends State<HomePage> {
     return true;
   }
 
-  bool _showInList(Map<String, dynamic> row) {
-    if (row['manage_stage'] == 'closed') return false;
-    if (row['entry'] == null || row['stop'] == null) return false;
-    if (!_keptAfterClear(row)) return false;
-    final status = _todoStatus[_tradeId(row)] ?? 'open';
-    if (status != 'open') return _needsUpdate(row);
-    return _orderStillValid(row);
+  bool _deskEnabled(Map<String, dynamic> row) {
+    final style = row['style']?.toString() ?? 'liquidity';
+    return widget.enabled.contains(style);
   }
 
-  bool _keptAfterClear(Map<String, dynamic> row) {
-    if (_needsUpdate(row)) return true;
-    return !_clearedIds.contains(_tradeId(row));
+  bool _showInList(Map<String, dynamic> row) {
+    if (!_deskEnabled(row)) return false;
+    if (_clearedIds.contains(_tradeId(row))) return false;
+    if ((_todoStatus[_tradeId(row)] ?? 'open') != 'open') return false;
+    return _orderStillValid(row);
   }
 
   Future<void> _clearFromNow() async {
@@ -345,10 +349,10 @@ class _HomePageState extends State<HomePage> {
         if (!wide) {
           return ListView(
             children: [
+              _todoList(_orders),
+              const SizedBox(height: 12),
               _alertBanner(),
               _bestPanel(),
-              const SizedBox(height: 12),
-              _todoList(_orders),
               const SizedBox(height: 12),
               pairs,
               const SizedBox(height: 12),
@@ -621,35 +625,34 @@ class _HomePageState extends State<HomePage> {
   Widget _todoList(List<Map<String, dynamic>> rows) {
     final available = rows.where(_showInList).toList();
     available.sort((a, b) {
-      final updateA = _needsUpdate(a) ? 0 : 1;
-      final updateB = _needsUpdate(b) ? 0 : 1;
-      if (updateA != updateB) return updateA.compareTo(updateB);
-      final winA = a['win_rate'] is num ? a['win_rate'] as num : -1;
-      final winB = b['win_rate'] is num ? b['win_rate'] as num : -1;
-      return winB.compareTo(winA);
+      final left = DateTime.tryParse(a['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final right = DateTime.tryParse(b['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return right.compareTo(left);
     });
     final since = _clearedAt == null ? null : _pktLabel(_clearedAt!);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        const Text('Ready to place', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 4),
+        Text(since == null
+            ? 'Newest first. A trade leaves the moment it is no longer valid.'
+            : 'Newest first, since $since. A trade leaves the moment it is no longer valid.'),
+        const SizedBox(height: 8),
         SizedBox(
           width: double.infinity,
-          child: FilledButton(
+          child: OutlinedButton(
             onPressed: _orders.isEmpty && _clearedAt != null ? null : _clearFromNow,
             child: const Text('Clear'),
           ),
         ),
         const SizedBox(height: 8),
-        const Text('Place from here', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-        const SizedBox(height: 4),
-        Text(since == null
-            ? 'Highest win rate first. Clear keeps only trades that appear after you press it.'
-            : 'Showing trades since $since. Highest win rate first.'),
-        const SizedBox(height: 8),
         if (available.isEmpty)
-          Panel(child: Text(since == null
-              ? 'No order is still inside its time. A placed order returns here when break even or the next stop is ready.'
-              : 'No new trade since $since. A placed order still returns here when the stop should move.')),
+          Panel(child: Text(widget.enabled.isEmpty
+              ? 'Every desk is off. Turn one on in Settings.'
+              : since == null
+                  ? 'No trade is ready to place.'
+                  : 'No new trade since $since.')),
         for (final row in available) _todoCard(row),
       ],
     );
@@ -675,11 +678,11 @@ class _HomePageState extends State<HomePage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Text('Ready to place ${actionLabel(row['action']?.toString())} ${row['instrument_id']}', style: const TextStyle(fontWeight: FontWeight.w700)),
                       Text('${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}', style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12)),
-                      Text(_appearedLabel(row), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                      Text(_appearedLabel(row), style: const TextStyle(fontSize: 13)),
                       if (row['style'] == 'liquidity' && row['heat_touches'] != null)
                         Text(_touchLine(row['heat_touches']), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
-                      Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700)),
                     ],
                   ),
                 ),
