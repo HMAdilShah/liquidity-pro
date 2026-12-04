@@ -128,7 +128,7 @@ class _HomePageState extends State<HomePage> {
     setState(() => _alertPermission = permission);
   }
 
-  String _tradeId(Map<String, dynamic> row) => '${row['instrument_id']}:${row['action']}:${row['setup_time'] ?? row['entry']}';
+  String _tradeId(Map<String, dynamic> row) => '${row['instrument_id']}:${row['setup_time'] ?? row['entry']}';
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
     var play = false;
@@ -158,11 +158,12 @@ class _HomePageState extends State<HomePage> {
     final decoded = jsonDecode(raw);
     if (decoded is Map) {
       final next = decoded.map((key, value) => MapEntry(key.toString(), value.toString()));
+      _todoStatus = next;
       if (_board != null) {
-        final keep = _rows(_board).where(_orderStillValid).map(_tradeId).toSet();
+        final keep = _rows(_board).where(_showInList).map(_tradeId).toSet();
         next.removeWhere((id, _) => !keep.contains(id));
       }
-      setState(() => _todoStatus = next);
+      setState(() {});
     }
     _prefsHold = prefs;
   }
@@ -176,8 +177,25 @@ class _HomePageState extends State<HomePage> {
     return true;
   }
 
+  bool _showInList(Map<String, dynamic> row) {
+    if (row['manage_stage'] == 'closed') return false;
+    if (row['entry'] == null || row['stop'] == null) return false;
+    final status = _todoStatus[_tradeId(row)] ?? 'open';
+    if (status == 'placed' || status == 'tp1' || status == 'tp2') return true;
+    return _orderStillValid(row);
+  }
+
+  bool _needsUpdate(Map<String, dynamic> row) {
+    final status = _todoStatus[_tradeId(row)] ?? 'open';
+    final stage = row['manage_stage']?.toString();
+    if (status == 'open') return false;
+    if (stage == 'aim_tp2' && status == 'placed') return true;
+    if (stage == 'aim_tp3' && (status == 'placed' || status == 'tp1')) return true;
+    return false;
+  }
+
   void _dropExpired(List<Map<String, dynamic>> rows) {
-    final keep = rows.where(_orderStillValid).map(_tradeId).toSet();
+    final keep = rows.where(_showInList).map(_tradeId).toSet();
     final before = _todoStatus.length;
     _todoStatus.removeWhere((id, _) => !keep.contains(id));
     if (before != _todoStatus.length) {
@@ -250,14 +268,14 @@ class _HomePageState extends State<HomePage> {
           return ListView(
             children: [
               _alertBanner(),
+              _todoList(rows),
+              const SizedBox(height: 12),
               pairs,
               const SizedBox(height: 12),
               ...follow,
               chart,
               const SizedBox(height: 12),
               tools,
-              const SizedBox(height: 16),
-              _todoList(rows),
             ],
           );
         }
@@ -273,13 +291,20 @@ class _HomePageState extends State<HomePage> {
                   const SizedBox(height: 12),
                   ...follow,
                   chart,
-                  const SizedBox(height: 16),
-                  _todoList(rows),
                 ],
               ),
             ),
             const SizedBox(width: 16),
-            SizedBox(width: 340, child: ListView(children: [tools])),
+            SizedBox(
+              width: 400,
+              child: ListView(
+                children: [
+                  _todoList(rows),
+                  const SizedBox(height: 12),
+                  tools,
+                ],
+              ),
+            ),
           ],
         );
       },
@@ -426,15 +451,20 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _todoList(List<Map<String, dynamic>> rows) {
-    final available = rows.where(_orderStillValid).toList();
+    final available = rows.where(_showInList).toList();
+    available.sort((a, b) {
+      final rankA = _needsUpdate(a) ? 0 : (_todoStatus[_tradeId(a)] ?? 'open') == 'open' ? 2 : 1;
+      final rankB = _needsUpdate(b) ? 0 : (_todoStatus[_tradeId(b)] ?? 'open') == 'open' ? 2 : 1;
+      return rankA.compareTo(rankB);
+    });
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Trade list', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+        const Text('Place from here', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
-        const Text('Tap a price to copy it. Mark what you have done. A trade leaves this list when its order time is out.'),
+        const Text('Tap a price to copy it. Mark Placed, and a trade that needs a new stop moves to the top.'),
         const SizedBox(height: 8),
-        if (available.isEmpty) const Panel(child: Text('No order is still valid. An expired trade is taken off this list.')),
+        if (available.isEmpty) const Panel(child: Text('No order is ready to copy. A placed order stays until its stop needs an update or the plan is finished.')),
         for (final row in available) _todoCard(row),
       ],
     );
@@ -443,78 +473,100 @@ class _HomePageState extends State<HomePage> {
   Widget _todoCard(Map<String, dynamic> row) {
     final id = _tradeId(row);
     final status = _todoStatus[id] ?? 'open';
-    final entry = row['entry'];
-    final stop = row['stop'];
-    final tp1 = row['tp1'];
-    final activeStop = status == 'tp2' ? tp1 : status == 'tp1' ? entry : stop;
-    final activeLabel = status == 'tp2' ? 'SL now, trailed to TP1' : status == 'tp1' ? 'SL now, trailed to entry' : 'SL now';
+    final needs = _needsUpdate(row);
+    final stage = row['manage_stage']?.toString();
+    final updateStop = row['manage_stop'] ?? row['stop'];
+    final updateAim = row['manage_aim'] ?? row['tp2'];
+    final updateTitle = stage == 'aim_tp3' ? 'Move the stop to TP1' : 'Move the stop to entry';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Panel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            Row(
               children: [
-                _miniCopy('Entry', entry),
-                _miniCopy('SL', stop),
-                _miniCopy('TP1', tp1),
-                _miniCopy('TP2', row['tp2']),
-                _miniCopy('TP3', row['tp3']),
+                Expanded(
+                  child: Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                ),
+                if (needs) const Text('Update', style: TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700)),
               ],
             ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                _statusChip(id, status, 'open', 'Not placed'),
-                _statusChip(id, status, 'placed', 'Order placed'),
-                _statusChip(id, status, 'tp1', 'TP1 done'),
-                _statusChip(id, status, 'tp2', 'Target TP2'),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0E1318),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFF24303A)),
+            if (needs) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2A2416),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFD4A853)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(updateTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    _copyButton('New SL', updateStop, const Color(0xFFFF5D73)),
+                    _copyButton('Next TP', updateAim, const Color(0xFF3DD68C)),
+                    const SizedBox(height: 6),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton(
+                        onPressed: () => _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'tp1'),
+                        child: const Text('SL updated'),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+            ],
+            const SizedBox(height: 8),
+            _copyButton('Entry', row['entry'], const Color(0xFFD4A853)),
+            _copyButton('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73)),
+            _copyButton('TP1', row['tp1'], const Color(0xFF3DD68C)),
+            _copyButton('TP2', row['tp2'], const Color(0xFF7DCEA0)),
+            _copyButton('TP3', row['tp3'], const Color(0xFF5DADE2)),
+            const SizedBox(height: 8),
+            if (status == 'open')
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Placed')),
+              )
+            else
+              Row(
                 children: [
-                  Text('$activeLabel  ${pretty(activeStop)}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                  Text('After TP1, move SL to entry ${pretty(entry)}'),
-                  Text('After TP2, move SL to TP1 ${pretty(tp1)} and aim at TP3 ${pretty(row['tp3'])}'),
+                  Expanded(child: Text(status == 'tp2' ? 'Stop is at TP1. Aim at TP3.' : status == 'tp1' ? 'Stop is at entry. Aim at TP2.' : 'Order is placed. Stop stays until TP1.')),
+                  TextButton(onPressed: () => _setTodo(id, 'open'), child: const Text('Clear')),
                 ],
               ),
-            ),
           ],
         ),
       ),
     );
   }
 
-  Widget _miniCopy(String name, Object? price) {
-    return InkWell(
-      onTap: price == null ? null : () => _copyLevel(name, price),
-      child: Text('$name ${pretty(price)}', style: const TextStyle(decoration: TextDecoration.underline)),
-    );
-  }
-
-  Widget _statusChip(String id, String current, String value, String label) {
-    final selected = current == value;
-    return ChoiceChip(
-      label: Text(label),
-      selected: selected,
-      onSelected: (_) => _setTodo(id, value),
+  Widget _copyButton(String name, Object? price, Color color) {
+    final text = _copyPrice(price);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: SizedBox(
+        width: double.infinity,
+        child: OutlinedButton(
+          onPressed: text.isEmpty ? null : () => _copyLevel(name, price),
+          style: OutlinedButton.styleFrom(
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          ),
+          child: Row(
+            children: [
+              SizedBox(width: 72, child: Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
+              Expanded(child: Text(text.isEmpty ? '—' : text, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+              const Icon(Icons.copy, size: 16),
+            ],
+          ),
+        ),
+      ),
     );
   }
 

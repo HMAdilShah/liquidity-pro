@@ -197,6 +197,10 @@ async function rowFor(id, trail = true) {
     note: FEEDS[id].note,
     fresh,
     order_valid: Boolean(decision.order_valid) && fresh && (action === "BUY" || action === "SELL"),
+    manage_stage: decision.manage_stage || "none",
+    manage_stop: decision.manage_stop ?? decision.stop,
+    manage_aim: decision.manage_aim ?? decision.tp1,
+    original_stop: decision.original_stop ?? decision.stop,
     plan: fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`,
     record: trackRecord(loaded.bars, trail),
     trail: decision.trail || null,
@@ -307,10 +311,10 @@ function plan(bars) {
     for (const pool of pools) {
       if (pool.index >= index || index - pool.index > 48) continue;
       if (pool.side === "BSL" && bar.high > pool.price) {
-        setup = { direction: "bearish", pool: pool.price, extreme: bar.high, index, time: bar.time, reclaimed: bar.close < pool.price, projected: false };
+        setup = { direction: "bearish", pool: pool.price, extreme: bar.high, close: bar.close, index, time: bar.time, reclaimed: bar.close < pool.price, projected: false };
       }
       if (pool.side === "SSL" && bar.low < pool.price) {
-        setup = { direction: "bullish", pool: pool.price, extreme: bar.low, index, time: bar.time, reclaimed: bar.close > pool.price, projected: false };
+        setup = { direction: "bullish", pool: pool.price, extreme: bar.low, close: bar.close, index, time: bar.time, reclaimed: bar.close > pool.price, projected: false };
       }
     }
   }
@@ -325,6 +329,7 @@ function plan(bars) {
         direction: bullish ? "bullish" : "bearish",
         pool: pool.price,
         extreme: pool.price,
+        close: last.close,
         index: pool.index,
         time: swingBar.time,
         reclaimed: false,
@@ -332,23 +337,27 @@ function plan(bars) {
       };
     }
   }
-  if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, ...times(last.time) };
-  const buffer = tick(last.close);
+  if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, order_valid: false, manage_stage: "none", ...times(last.time) };
   const entry = setup.pool;
-  const stop = setup.direction === "bullish" ? setup.extreme - buffer : setup.extreme + buffer;
-  const risk = Math.abs(entry - stop);
+  const placed = structureStop(setup, pools, atr);
+  const stop = placed.stop;
+  const risk = placed.risk;
   const riskPct = entry ? (risk / entry) * 100 : 0;
   const targets = opposing(pools, setup.direction, entry, risk);
+  const depth = Math.abs(setup.extreme - setup.pool);
+  const depthOk = depth >= atr * 0.18 && depth <= atr * 1.15;
+  const heldDistance = setup.direction === "bullish" ? setup.close - setup.pool : setup.pool - setup.close;
+  const held = heldDistance >= atr * 0.08;
   const recent = !setup.projected && closed.length - 1 - setup.index <= 8;
   const side = setup.direction === "bullish" ? "BUY" : "SELL";
-  const riskWide = riskPct > 0.45;
-  const action = recent && setup.reclaimed !== false && targets[0] != null && !riskWide ? side : targets[0] != null ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
+  const ready = recent && held && depthOk && placed.logical && targets[0] != null;
+  const action = ready ? side : targets[0] != null ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
   const text = action === "BUY" || action === "SELL"
-    ? `${action} is ready to place. The stop sits one tick past the sweep, so the extra cushion is not added. Risk is ${riskPct.toFixed(2)}%. You place the order. Nothing is sent.`
-    : riskWide
-      ? `Levels are drawn, but the stop is ${riskPct.toFixed(2)}% away. That is more risk than this desk will call ready.`
+    ? `${action} is ready to place. The stop is beyond the swept support, ${riskPct.toFixed(2)}% from entry. That clears the shelf. It is not a wide stop. You place the order. Nothing is sent.`
+    : !placed.logical
+      ? `The support stop would be ${riskPct.toFixed(2)}% away, so this is not called ready.`
       : action === "WAITING_FOR_CONFIRMATION"
-        ? "Entry, stop, and targets are drawn from the nearest liquidity. This is not a ready order yet."
+        ? "Entry, stop, and targets are drawn from the swept support. The rejection is not clean enough to call ready."
         : "No target is confirmed, so this is not an order.";
   return {
     action,
@@ -411,7 +420,13 @@ function progress(open, bar, trail) {
 }
 
 function trailPlan(decision, bars, trail) {
-  if (!trail || decision.entry == null || decision.stop == null || !decision.setup_time) return decision;
+  const idle = {
+    manage_stage: decision.order_valid ? "place" : "none",
+    manage_stop: decision.stop,
+    manage_aim: decision.tp1,
+    original_stop: decision.stop,
+  };
+  if (decision.entry == null || decision.stop == null || !decision.setup_time) return { ...decision, ...idle, manage_stage: "none" };
   const open = {
     direction: decision.stop < decision.entry ? "bullish" : "bearish",
     entry: decision.entry,
@@ -422,10 +437,14 @@ function trailPlan(decision, bars, trail) {
   };
   const original = decision.stop;
   let note = null;
+  let stage = "place";
   const start = bars.findIndex((bar) => bar.time === decision.setup_time);
   for (let index = Math.max(start, 0) + 1; index < bars.length; index += 1) {
-    const step = progress(open, bars[index], true);
-    if (step.trail) note = step.trail;
+    const step = progress(open, bars[index], trail);
+    if (step.trail) {
+      note = step.trail;
+      stage = open.stop === open.tp1 ? "aim_tp3" : "aim_tp2";
+    }
     if (step.done) {
       const finished = step.done === "sl" ? "This plan already hit its stop." : `This plan already reached ${step.done.toUpperCase()}.`;
       return {
@@ -434,17 +453,27 @@ function trailPlan(decision, bars, trail) {
         order_valid: false,
         plan: finished,
         trail: note || finished,
-        stop: open.stop,
-        levels: { ...decision.levels, stop: open.stop, original_stop: original },
+        stop: original,
+        manage_stage: "closed",
+        manage_stop: open.stop,
+        manage_aim: decision.tp3,
+        original_stop: original,
+        levels: { ...decision.levels, stop: original, original_stop: original },
       };
     }
   }
-  if (open.stop === original) return decision;
+  const progressed = stage !== "place";
   return {
     ...decision,
-    stop: open.stop,
+    action: progressed ? "WAITING_FOR_CONFIRMATION" : decision.action,
+    order_valid: progressed ? false : decision.order_valid,
+    stop: original,
     trail: note,
-    levels: { ...decision.levels, stop: open.stop, original_stop: original },
+    manage_stage: stage,
+    manage_stop: open.stop,
+    manage_aim: stage === "aim_tp3" ? decision.tp3 : stage === "aim_tp2" ? decision.tp2 : decision.tp1,
+    original_stop: original,
+    levels: { ...decision.levels, stop: original, original_stop: original },
   };
 }
 
@@ -475,16 +504,22 @@ function collectTrades(bars, trail = true) {
   for (let index = 20; index < bars.length; index += 1) {
     const bar = bars[index];
     if (open) {
+      const long = open.direction === "bullish";
+      const stopHit = long ? bar.low <= open.stop : bar.high >= open.stop;
+      const reached = (price) => price != null && Number.isFinite(price) && (long ? bar.high >= price : bar.low <= price);
+      if (!stopHit && reached(open.tp1)) open.furthest = open.furthest || "tp1";
+      if (!stopHit && reached(open.tp2)) open.furthest = "tp2";
+      if (!stopHit && reached(open.tp3)) open.furthest = "tp3";
       const step = progress(open, bar, trail);
       if (step.done) {
-        trades.push({ ...open, status: step.done });
+        trades.push({ ...open, status: step.done, sawTp1: open.furthest != null });
         open = null;
       }
     }
     if (open) continue;
     const start = Math.max(0, index - 60);
     const decision = plan(bars.slice(start, index + 1).concat([{ ...bar }]));
-    if (decision.setup_time !== bar.time || decision.entry == null || decision.stop == null || decision.tp1 == null) continue;
+    if (decision.setup_time !== bar.time || !decision.order_valid || decision.tp1 == null) continue;
     open = {
       direction: decision.stop < decision.entry ? "bullish" : "bearish",
       entry: decision.entry,
@@ -493,6 +528,7 @@ function collectTrades(bars, trail = true) {
       tp2: decision.tp2,
       tp3: decision.tp3,
       time: bar.time,
+      furthest: null,
     };
   }
   return { trades, open };
@@ -502,13 +538,30 @@ function trackRecord(bars, trail = true) {
   const resolved = collectTrades(bars, trail);
   const record = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: resolved.open ? 1 : 0 };
   for (const trade of resolved.trades) {
-    if (trade.status === "sl") record.sl += 1;
-    else if (trade.status === "tp1" || trade.status === "tp2" || trade.status === "tp3") {
+    if (trade.sawTp1) {
       record.tp += 1;
-      record[trade.status] += 1;
-    }
+      const key = trade.furthest || "tp1";
+      if (record[key] != null) record[key] += 1;
+    } else if (trade.status === "sl") record.sl += 1;
   }
   return record;
+}
+
+function movePercent(entry, exit, long) {
+  if (exit == null || !entry) return null;
+  return ((long ? exit - entry : entry - exit) / entry) * 100;
+}
+
+function outcomePercent(trade) {
+  const long = trade.direction === "bullish";
+  const exit = trade.status === "sl" ? trade.stop : trade[trade.status];
+  const full = movePercent(trade.entry, exit, long);
+  if (!trade.sawTp1) return full;
+  const first = movePercent(trade.entry, trade.tp1, long);
+  if (first == null) return full;
+  if (trade.status === "tp1") return first;
+  const rest = trade.status === "tp3" ? movePercent(trade.entry, trade.tp3, long) : trade.status === "tp2" ? movePercent(trade.entry, trade.tp2, long) : full;
+  return first * 0.5 + (rest == null ? 0 : rest) * 0.5;
 }
 
 async function runBacktest(body) {
@@ -530,17 +583,16 @@ async function runBacktest(body) {
   const cost = (Number.isFinite(spread) ? Math.abs(spread) : 0) + (Number.isFinite(slippage) ? Math.abs(slippage) : 0);
   const resolved = collectTrades(bars, body.trail !== false && body.trail !== 0 && body.trail !== "0");
   const trades = resolved.trades.map((trade) => {
-    const long = trade.direction === "bullish";
-    const exit = trade.status === "sl" ? trade.stop : trade[trade.status];
-    const raw = exit == null ? null : long ? exit - trade.entry : trade.entry - exit;
+    const percent = outcomePercent(trade);
     return {
       direction: long ? "long" : "short",
       strategy_entry: trade.entry,
       stop: trade.stop,
       target: trade.tp1,
-      status: trade.status === "sl" ? "stopped" : trade.status,
-      pnl: raw == null ? null : raw - cost,
-      percent: raw == null || !trade.entry ? null : (raw / trade.entry) * 100,
+      status: trade.sawTp1 ? (trade.furthest || "tp1") : "stopped",
+      saw_tp1: Boolean(trade.sawTp1),
+      pnl: percent == null ? null : percent - cost,
+      percent,
     };
   });
   if (resolved.open) {
@@ -585,7 +637,7 @@ async function runBacktest(body) {
       expectancy: closed.length ? equity / closed.length : null,
       net_profit: closed.length ? equity : null,
       max_drawdown_fraction: peak > 0 ? maxDrop / peak : equity < 0 ? 1 : 0,
-      ratio_note: "Win rate is closed targets divided by closed trades. A result on public prices is not a promise of profit.",
+      ratio_note: "Win rate is how often price reaches TP1 before the stop. Half of a winning trade is counted at TP1 and the rest at the trailed stop. A result on public prices is not a promise of profit.",
       account_start: 1000,
       account_end: account,
       sl_hit: record.sl,
@@ -599,8 +651,8 @@ async function runBacktest(body) {
     warnings: loaded.status === "unavailable" ? ["The public prices could not be read."] : [],
     assumptions: [
       "Prices are Yahoo Finance, not an Exness quote.",
-      "Each trade uses the sweep plan: entry at the swept level, stop beyond the wick, and TP1, TP2, and TP3.",
-      "The track record counts a stop when price hits SL, and a target at the furthest of TP1, TP2, or TP3 reached before the stop.",
+      "Each trade uses the sweep plan: entry at the swept level, stop beyond that support, and TP1, TP2, and TP3.",
+      "The track record counts a stop only when price hits SL before any target. Reaching TP1 counts as a target.",
       "If one candle touches both the stop and a target, it counts as a stop.",
       "No order is sent.",
     ],
@@ -662,9 +714,34 @@ function swings(bars, atr) {
   return merged;
 }
 
+function structureStop(setup, pools, atr) {
+  const bull = setup.direction === "bullish";
+  const entry = setup.pool;
+  const cushion = Math.max(atr * 0.25, tick(entry));
+  const side = bull ? "SSL" : "BSL";
+  const minRisk = Math.max(atr * 0.65, entry * 0.00045);
+  const maxRisk = Math.min(atr * 1.5, entry * 0.0055);
+  const shelf = pools
+    .filter((pool) => pool.side === side && pool.index < setup.index && (bull ? pool.price < setup.extreme : pool.price > setup.extreme) && Math.abs(pool.price - setup.extreme) <= atr * 2)
+    .sort((a, b) => (bull ? b.price - a.price : a.price - b.price))[0];
+  let anchor = setup.extreme;
+  if (shelf) {
+    const candidate = bull ? Math.min(shelf.price, setup.extreme) : Math.max(shelf.price, setup.extreme);
+    const candidateRisk = Math.abs(entry - (bull ? candidate - cushion : candidate + cushion));
+    if (candidateRisk <= maxRisk) anchor = candidate;
+  }
+  let stop = bull ? anchor - cushion : anchor + cushion;
+  let risk = Math.abs(entry - stop);
+  if (risk < minRisk) {
+    stop = bull ? entry - minRisk : entry + minRisk;
+    risk = minRisk;
+  }
+  return { stop, risk, logical: risk <= maxRisk + tick(entry) };
+}
+
 function opposing(pools, direction, entry, risk) {
   const side = direction === "bullish" ? "BSL" : "SSL";
-  const minDistance = Math.max(risk * 0.2, 0);
+  const minDistance = Math.max(risk * 0.5, 0);
   const picks = pools
     .filter((pool) => pool.side === side && (direction === "bullish" ? pool.price >= entry + minDistance : pool.price <= entry - minDistance))
     .sort((a, b) => direction === "bullish" ? a.price - b.price : b.price - a.price);
