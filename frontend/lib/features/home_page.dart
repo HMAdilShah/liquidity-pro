@@ -39,8 +39,6 @@ class _HomePageState extends State<HomePage> {
   bool _trail = true;
   bool _heardReady = false;
   final Set<String> _heard = {};
-  final Set<String> _dismissed = {};
-  List<Map<String, dynamic>> _sticky = const [];
   Map<String, String> _todoStatus = {};
   DateTime? _clearedAt;
   final Set<String> _clearedIds = {};
@@ -59,9 +57,6 @@ class _HomePageState extends State<HomePage> {
   @override
   void didUpdateWidget(HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.enabled != widget.enabled) {
-      _sticky = _sticky.where(_deskEnabled).toList();
-    }
     if (oldWidget.style == widget.style) return;
     _board = null;
     _chart = null;
@@ -163,7 +158,6 @@ class _HomePageState extends State<HomePage> {
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
     var play = false;
-    final sticky = <Map<String, dynamic>>[];
     for (final row in rows) {
       final action = row['action']?.toString();
       if (!_deskEnabled(row)) continue;
@@ -171,12 +165,10 @@ class _HomePageState extends State<HomePage> {
       if (row['fresh'] != true) continue;
       if (row['order_valid'] == false) continue;
       final id = _tradeId(row);
-      if (!_dismissed.contains(id)) sticky.add(row);
       if (_heard.contains(id)) continue;
       _heard.add(id);
       play = true;
     }
-    _sticky = sticky;
     if (_heardReady && play) playReadySound(widget.alertSound);
     _heardReady = true;
   }
@@ -233,8 +225,6 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _clearedAt = now;
       _clearedIds.addAll(ids);
-      _dismissed.addAll(ids);
-      _sticky = _sticky.where((row) => !_clearedIds.contains(_tradeId(row))).toList();
     });
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
@@ -394,7 +384,6 @@ class _HomePageState extends State<HomePage> {
         if (!wide) {
           return ListView(
             children: [
-              _alertBanner(),
               tickets,
               const SizedBox(height: 12),
               chart,
@@ -409,7 +398,6 @@ class _HomePageState extends State<HomePage> {
               flex: 3,
               child: ListView(
                 children: [
-                  _alertBanner(),
                   tickets,
                 ],
               ),
@@ -577,42 +565,6 @@ class _HomePageState extends State<HomePage> {
             Text(name == 'Entry' ? 'Tap to copy' : _resultLabel(price, entry, action), style: TextStyle(color: _resultLabel(price, entry, action).startsWith('Win') ? const Color(0xFF3DD68C) : color)),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _alertBanner() {
-    if (_sticky.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Column(
-        children: [
-          for (final row in _sticky)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Panel(
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Ready to place ${actionLabel(row['action']?.toString())} ${row['instrument_id']} · Entry ${pretty(row['entry'])} · SL ${pretty(row['stop'])} ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Dismiss',
-                      onPressed: () => setState(() {
-                        final id = _tradeId(row);
-                        _dismissed.add(id);
-                        _sticky = _sticky.where((item) => _tradeId(item) != id).toList();
-                      }),
-                      icon: const Icon(Icons.close, size: 18),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }
