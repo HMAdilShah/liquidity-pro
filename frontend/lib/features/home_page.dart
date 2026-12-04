@@ -77,6 +77,13 @@ class _HomePageState extends State<HomePage> {
       _load();
       return;
     }
+    if (oldWidget.chartVisible != widget.chartVisible) {
+      if (!widget.chartVisible) {
+        _chart = null;
+      } else {
+        _load();
+      }
+    }
     if (oldWidget.style == widget.style) return;
     _board = null;
     _chart = null;
@@ -105,16 +112,39 @@ class _HomePageState extends State<HomePage> {
       final tradeRows = _rows(orders);
       _noticeReady(tradeRows);
       _dropExpired(tradeRows);
+      final readyRows = _readyRowsFrom(tradeRows);
+      Map<String, dynamic>? chartTrade;
+      for (final row in readyRows) {
+        if (_openSymbol != null && row['instrument_id']?.toString() == _openSymbol) {
+          chartTrade = row;
+          break;
+        }
+      }
+      chartTrade ??= readyRows.isEmpty ? null : readyRows.first;
       final selectedIsInSession = sessionRows.any((row) => row['instrument_id']?.toString() == _selected);
       final follow = _eligibleRow(board['follow']);
       final drawn = _eligibleRow(board['drawn']);
-      final preferred = (selectedIsInSession ? _selected : null) ??
+      final preferred = chartTrade?['instrument_id']?.toString() ??
+          (selectedIsInSession ? _selected : null) ??
           follow?['instrument_id']?.toString() ??
           drawn?['instrument_id']?.toString() ??
           (sessionRows.isEmpty ? null : sessionRows.first['instrument_id']?.toString());
       Map<String, dynamic>? chart;
-      if (preferred != null) {
-        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=M15&trail=$trail&style=${widget.style}');
+      if (widget.chartVisible && chartTrade != null) {
+        final chartStyle = chartTrade['style']?.toString() ?? widget.style;
+        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=M15&trail=$trail&style=$chartStyle');
+        final rawDecision = (chart['decision'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+        chart['decision'] = {
+          ...rawDecision,
+          'action': chartTrade['action'],
+          'entry': chartTrade['entry'],
+          'stop': chartTrade['original_stop'] ?? chartTrade['stop'],
+          'tp1': chartTrade['tp1'],
+          'tp2': chartTrade['tp2'],
+          'tp3': chartTrade['tp3'],
+          'order_valid': true,
+        };
+        chart['ticket_style'] = chartTrade['style_label'];
       }
       if (!mounted) return;
       setState(() {
@@ -664,7 +694,11 @@ class _HomePageState extends State<HomePage> {
   }
 
   List<Map<String, dynamic>> _readyRows() {
-    final available = _orders.where(_showInList).toList();
+    return _readyRowsFrom(_orders);
+  }
+
+  List<Map<String, dynamic>> _readyRowsFrom(Iterable<Map<String, dynamic>> rows) {
+    final available = rows.where(_showInList).toList();
     available.sort((a, b) {
       final leftRate = a['win_rate'] is num ? (a['win_rate'] as num).toDouble() : -1;
       final rightRate = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
@@ -919,13 +953,42 @@ class _HomePageState extends State<HomePage> {
   Widget _chartPanel() {
     final chart = _chart;
     if (chart == null) {
-      return const SizedBox(height: 280, child: Panel(child: Text('No chart for this symbol yet.')));
+      return const SizedBox(
+        height: 150,
+        child: Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('No ready trade chart', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              SizedBox(height: 6),
+              Text('Entry, SL, and TP levels appear here only when the same valid trade is visible in Ready to place.'),
+            ],
+          ),
+        ),
+      );
     }
+    final quote = (chart['quote'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+    final symbol = chart['instrument_id']?.toString() ?? '';
+    final vendor = quote['vendor_symbol']?.toString() ?? 'Yahoo Finance';
+    final desk = chart['ticket_style']?.toString() ?? '';
     return SizedBox(
       height: 420,
       child: Panel(
-        padding: EdgeInsets.zero,
-        child: StrategyChart(key: ValueKey('$_selected-$_trail'), payload: chart),
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('$symbol · $desk', style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text(
+              'Yahoo Finance $vendor public price — not the Exness quote',
+              style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+            ),
+            if (quote['note'] != null)
+              Text(quote['note'].toString(), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
+            const SizedBox(height: 4),
+            Expanded(child: StrategyChart(key: ValueKey('$symbol-${chart['ticket_style']}-$_trail'), payload: chart)),
+          ],
+        ),
       ),
     );
   }
