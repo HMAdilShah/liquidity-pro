@@ -651,8 +651,20 @@ class _HomePageState extends State<HomePage> {
         Text('Ready to place · ${available.length}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
         Text(since == null
-            ? 'Tap a price to copy it, then place the order. Newest first. A trade leaves as soon as it is invalid.'
-            : 'Newest first, since $since. Tap a price to copy it. A trade leaves as soon as it is invalid.'),
+            ? 'Use Step 1, Step 2, Step 3 in each card. Newest first. A trade leaves as soon as it is invalid.'
+            : 'Newest first, since $since. Use Step 1, Step 2, Step 3 in each card. A trade leaves as soon as it is invalid.'),
+        const SizedBox(height: 8),
+        const Panel(
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            children: [
+              Text('Step 1: Copy ticket', style: TextStyle(fontWeight: FontWeight.w700)),
+              Text('Step 2: Place order in your broker'),
+              Text('Step 3: Tap Placed here'),
+            ],
+          ),
+        ),
         const SizedBox(height: 8),
         Align(
           alignment: Alignment.centerLeft,
@@ -713,6 +725,9 @@ class _HomePageState extends State<HomePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('Ready to place ${actionLabel(row['action']?.toString())} ${row['instrument_id']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 4),
+                      StatusPill(label: actionLabel(row['action']?.toString()), tone: actionTone(row['action']?.toString())),
+                      const SizedBox(height: 4),
                       Text('${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}', style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12)),
                       Text(_appearedLabel(row), style: const TextStyle(fontSize: 13)),
                       if (row['style'] == 'liquidity' && row['heat_touches'] != null)
@@ -753,26 +768,37 @@ class _HomePageState extends State<HomePage> {
               ),
             ],
             const SizedBox(height: 8),
+            if (status == 'open') ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _copyTicket(row),
+                      icon: const Icon(Icons.copy, size: 16),
+                      label: const Text('Step 1 · Copy ticket'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Step 3 · Placed'))),
+                ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: () => _openTrade(row),
+                  child: const Text('Step 2 · Open chart'),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             _copyButton('Entry', row['entry'], const Color(0xFFD4A853)),
             _copyButton('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: row['action']?.toString()),
             _copyButton('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: row['action']?.toString()),
             _copyButton('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: row['action']?.toString()),
             _copyButton('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: row['action']?.toString()),
             const SizedBox(height: 8),
-            if (status == 'open') ...[
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(onPressed: () => _copyTicket(row), child: const Text('Copy ticket')),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(child: OutlinedButton(onPressed: () => _openTrade(row), child: const Text('Chart'))),
-                  const SizedBox(width: 8),
-                  Expanded(child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Placed'))),
-                ],
-              ),
-            ] else
+            if (status != 'open')
               Row(
                 children: [
                   Expanded(child: Text(status == 'tp2' ? 'Stop is at TP1. Aim at TP3.' : status == 'tp1' ? 'Stop is at entry. Aim at TP2.' : 'Order is placed. Stop stays until TP1.')),
