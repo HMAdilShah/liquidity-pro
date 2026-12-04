@@ -234,6 +234,15 @@ class _HomePageState extends State<HomePage> {
     await prefs.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
   }
 
+  String _appearedLabel(Map<String, dynamic> row) {
+    final raw = row['setup_time']?.toString();
+    final parsed = raw == null || raw.isEmpty ? null : DateTime.tryParse(raw);
+    if (parsed != null) return 'On the list since ${_pktLabel(parsed.add(const Duration(minutes: 15)))}';
+    final label = row['signal_label']?.toString();
+    if (label != null && label.isNotEmpty) return 'On the list since $label';
+    return 'On the list since —';
+  }
+
   String _pktLabel(DateTime time) {
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     final pkt = time.toUtc().add(const Duration(hours: 5));
@@ -392,8 +401,7 @@ class _HomePageState extends State<HomePage> {
             style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
           ),
           StatusPill(label: actionLabel(action), tone: actionTone(action)),
-          if ((shown['signal_label'] ?? shown['candle_label']) != null)
-            Text('Appeared ${shown['signal_label'] ?? shown['candle_label']}', style: const TextStyle(color: Color(0xFF8B98A5))),
+          Text(_appearedLabel(shown), style: const TextStyle(color: Color(0xFF8B98A5))),
         ],
       ),
       const SizedBox(height: 8),
@@ -574,6 +582,7 @@ class _HomePageState extends State<HomePage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text('${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}', style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12)),
+                      Text(_appearedLabel(row), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
                       Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700)),
                     ],
                   ),
