@@ -59,6 +59,7 @@ class _HomePageState extends State<HomePage> {
       final board = await widget.api.getJson('/api/observer?trail=$trail');
       final rows = _rows(board);
       _noticeReady(rows);
+      _dropExpired(rows);
       final follow = board['follow'];
       final drawn = board['drawn'];
       final preferred = _selected ??
@@ -156,9 +157,32 @@ class _HomePageState extends State<HomePage> {
     }
     final decoded = jsonDecode(raw);
     if (decoded is Map) {
-      setState(() => _todoStatus = decoded.map((key, value) => MapEntry(key.toString(), value.toString())));
+      final next = decoded.map((key, value) => MapEntry(key.toString(), value.toString()));
+      if (_board != null) {
+        final keep = _rows(_board).where(_orderStillValid).map(_tradeId).toSet();
+        next.removeWhere((id, _) => !keep.contains(id));
+      }
+      setState(() => _todoStatus = next);
     }
     _prefsHold = prefs;
+  }
+
+  bool _orderStillValid(Map<String, dynamic> row) {
+    final action = row['action']?.toString();
+    if (action != 'BUY' && action != 'SELL') return false;
+    if (row['entry'] == null || row['stop'] == null) return false;
+    if (row['fresh'] == false) return false;
+    if (row['order_valid'] == false) return false;
+    return true;
+  }
+
+  void _dropExpired(List<Map<String, dynamic>> rows) {
+    final keep = rows.where(_orderStillValid).map(_tradeId).toSet();
+    final before = _todoStatus.length;
+    _todoStatus.removeWhere((id, _) => !keep.contains(id));
+    if (before != _todoStatus.length) {
+      _prefsHold?.setString('trade-todo', jsonEncode(_todoStatus));
+    }
   }
 
   SharedPreferences? _prefsHold;
@@ -402,15 +426,15 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _todoList(List<Map<String, dynamic>> rows) {
-    final available = rows.where((row) => row['entry'] != null && row['stop'] != null).toList();
+    final available = rows.where(_orderStillValid).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text('Trade list', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
-        const Text('Tap a price to copy it. Mark what you have done. The small box is where the stop moves after each target.'),
+        const Text('Tap a price to copy it. Mark what you have done. A trade leaves this list when its order time is out.'),
         const SizedBox(height: 8),
-        if (available.isEmpty) const Panel(child: Text('No pair has an entry and a stop yet.')),
+        if (available.isEmpty) const Panel(child: Text('No order is still valid. An expired trade is taken off this list.')),
         for (final row in available) _todoCard(row),
       ],
     );

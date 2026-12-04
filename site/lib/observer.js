@@ -196,6 +196,7 @@ async function rowFor(id, trail = true) {
     age_seconds: loaded.ageSeconds,
     note: FEEDS[id].note,
     fresh,
+    order_valid: Boolean(decision.order_valid) && fresh && (action === "BUY" || action === "SELL"),
     plan: fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`,
     record: trackRecord(loaded.bars, trail),
     trail: decision.trail || null,
@@ -384,6 +385,7 @@ function plan(bars) {
     order_blocks: [],
     plan: text,
     setup_time: setup.projected ? null : setup.time,
+    order_valid: action === "BUY" || action === "SELL",
     ...times(setup.time),
   };
 }
@@ -429,6 +431,7 @@ function trailPlan(decision, bars, trail) {
       return {
         ...decision,
         action: "NO_TRADE",
+        order_valid: false,
         plan: finished,
         trail: note || finished,
         stop: open.stop,
