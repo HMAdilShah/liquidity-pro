@@ -21,6 +21,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static const _apkVersion = '1.0.1';
   String _style = 'liquidity';
   final Map<String, bool> _enabled = {
     'liquidity': true,
@@ -186,9 +187,14 @@ class _HomeShellState extends State<HomeShell> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           OutlinedButton.icon(
-            onPressed: () => openLink('${Uri.base.origin}/liquidity-pro.apk'),
+            onPressed: () => openLink('${Uri.base.origin}/liquidity-pro.apk?v=$_apkVersion'),
             icon: const Icon(Icons.android, size: 18),
-            label: const Text('Android app (APK)'),
+            label: const Text('Android APK · v$_apkVersion'),
+          ),
+          const Text(
+            'The installed app always opens the latest published dashboard.',
+            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+            textAlign: TextAlign.center,
           ),
           const SizedBox(height: 6),
           OutlinedButton.icon(

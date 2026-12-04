@@ -55,12 +55,10 @@ The release APK opens the same desk as the website, so prices, alerts, and chart
 To build it yourself:
 
 ```bash
-cd frontend
-flutter pub get
-flutter build apk --release
+./scripts/build_release.sh
 ```
 
-The APK is written to `frontend/build/app/outputs/flutter-apk/app-release.apk`. Android needs the SDK and accepted licenses. Install the file on the phone and allow installs from this source.
+The release command rebuilds both the published web bundle and `site/liquidity-pro.apk`, preventing a web release from leaving an older APK behind. The APK is also written to `frontend/build/app/outputs/flutter-apk/app-release.apk`. Android needs the SDK and accepted licenses. Install the file on the phone and allow installs from this source. The Android shell loads the published private desk, so an installed copy receives dashboard updates without reinstalling.
 
 ## Install on Mac
 
