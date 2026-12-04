@@ -39,7 +39,7 @@ class _HomeShellState extends State<HomeShell> {
         builder: (context, constraints) {
           final page = Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: HomePage(api: api, style: _style),
+            child: HomePage(api: api, style: _style, onStyle: (value) => setState(() => _style = value)),
           );
           if (constraints.maxWidth < 860) {
             return Column(

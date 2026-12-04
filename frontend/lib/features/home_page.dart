@@ -11,10 +11,11 @@ import '../core/widgets.dart';
 import '../notifications/browser_notice.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.api, this.style = 'liquidity'});
+  const HomePage({super.key, required this.api, this.style = 'liquidity', this.onStyle});
 
   final LiquidityApi api;
   final String style;
+  final ValueChanged<String>? onStyle;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -23,6 +24,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? _board;
   List<Map<String, dynamic>> _orders = const [];
+  Map<String, dynamic>? _comparison;
   Map<String, dynamic>? _chart;
   Map<String, dynamic>? _backtest;
   String? _selected;
@@ -95,6 +97,7 @@ class _HomePageState extends State<HomePage> {
       setState(() {
         _board = board;
         _orders = tradeRows;
+        _comparison = orders;
         _selected = preferred;
         _chart = chart;
         _error = null;
@@ -343,6 +346,8 @@ class _HomePageState extends State<HomePage> {
           return ListView(
             children: [
               _alertBanner(),
+              _bestPanel(),
+              const SizedBox(height: 12),
               _todoList(_orders),
               const SizedBox(height: 12),
               pairs,
@@ -362,6 +367,8 @@ class _HomePageState extends State<HomePage> {
               child: ListView(
                 children: [
                   _alertBanner(),
+                  _bestPanel(),
+                  const SizedBox(height: 12),
                   pairs,
                   const SizedBox(height: 12),
                   ...follow,
@@ -519,6 +526,44 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bestPanel() {
+    final raw = _comparison?['strategies'];
+    final list = raw is List ? raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList() : <Map<String, dynamic>>[];
+    if (list.isEmpty) {
+      return const Panel(child: Text('The three desks are still being compared on the same prices.'));
+    }
+    final best = list.first;
+    final label = best['style_label']?.toString() ?? 'Liquidity';
+    final style = best['style']?.toString() ?? 'liquidity';
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Best win rate', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text('$label leads at ${_rate(best['win_rate'])} across ${pretty(best['closed_trades'])} closed trades.'),
+          const SizedBox(height: 8),
+          Text('Backtest on the last five days of 15-minute prices. \$1,000 compounded through every closed trade, in time order, finishes at ${pretty(best['account_end'])}.'),
+          const SizedBox(height: 4),
+          Text('Stops hit ${pretty(best['sl_hit'])}    targets hit ${pretty(best['tp_hit'])}'),
+          Text('TP1 ${pretty(best['tp1_hit'])}    TP2 ${pretty(best['tp2_hit'])}    TP3 ${pretty(best['tp3_hit'])}'),
+          Text('Expectancy ${pretty(best['expectancy'])}    max drawdown ${_fraction(best['max_drawdown_fraction'])}'),
+          const SizedBox(height: 8),
+          const Text('Same backtest on the other desks'),
+          for (final row in list.skip(1))
+            Text('${row['style_label']}  ${_rate(row['win_rate'])} on ${pretty(row['closed_trades'])} trades, \$1,000 finishes at ${pretty(row['account_end'])}'),
+          const SizedBox(height: 8),
+          const Text('Prices are Yahoo Finance, not an Exness quote. Trades that overlap in time each use the full account, so this compares the plans. It is not a promise of profit. No order is sent.'),
+          const SizedBox(height: 10),
+          FilledButton(
+            onPressed: widget.onStyle == null || widget.style == style ? null : () => widget.onStyle!(style),
+            child: Text(widget.style == style ? '$label is open' : 'Open $label'),
+          ),
         ],
       ),
     );
@@ -831,5 +876,10 @@ class _HomePageState extends State<HomePage> {
     if (value is! num) return '—';
     final percent = value.abs() <= 1 ? value * 100 : value.toDouble();
     return '${percent.toStringAsFixed(0)}%';
+  }
+
+  String _fraction(Object? value) {
+    if (value is! num) return '—';
+    return '${(value * 100).toStringAsFixed(0)}%';
   }
 }

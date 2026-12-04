@@ -114,6 +114,7 @@ async function board(trail = true, style = "liquidity") {
     return index === -1 ? pin.length : index;
   };
   rows.sort((a, b) => pinRank(a.instrument_id) - pinRank(b.instrument_id) || rank(b) - rank(a) || weekendBias(b) - weekendBias(a) || a.instrument_id.localeCompare(b.instrument_id));
+  for (const row of rows) delete row.moves;
   const ready = rows.filter((row) => (row.action === "BUY" || row.action === "SELL") && row.fresh);
   const follow = ready[0] ? { ...ready[0], headline: `Follow ${ready[0].action} ${ready[0].instrument_id}` } : null;
   const marked = rows.filter((row) => row.entry != null && row.stop != null);
@@ -140,14 +141,23 @@ async function orderBoard(trail = true) {
   const ids = Object.keys(FEEDS);
   const loaded = await mapPool(ids, 6, async (id) => ({ id, ...(await load(id)) }));
   const trades = [];
+  const buckets = {
+    liquidity: emptyScore(),
+    price: emptyScore(),
+    swing: emptyScore(),
+  };
   for (const item of loaded) {
     for (const style of ["liquidity", "price", "swing"]) {
       const row = rowFromLoaded(item.id, item, trail, style);
+      foldScore(buckets[style], row);
+      delete row.moves;
       const update = row.manage_stage === "aim_be" || row.manage_stage === "aim_tp3";
       if (row.order_valid || update) trades.push(row);
     }
   }
   trades.sort((a, b) => (b.win_rate ?? -1) - (a.win_rate ?? -1) || String(a.instrument_id).localeCompare(String(b.instrument_id)));
+  const strategies = ["liquidity", "price", "swing"].map((style) => finishScore(style, buckets[style]));
+  strategies.sort((a, b) => (b.win_rate ?? -1) - (a.win_rate ?? -1) || b.closed_trades - a.closed_trades || b.account_end - a.account_end);
   return {
     manual: true,
     orders_sent: false,
@@ -161,6 +171,53 @@ async function orderBoard(trail = true) {
     trades,
     rows: trades,
     record: sumRecords(trades),
+    best: strategies[0] || null,
+    strategies,
+  };
+}
+
+function emptyScore() {
+  return { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: 0, wins: 0, closed: 0, moves: [] };
+}
+
+function foldScore(score, row) {
+  const record = row.record || {};
+  for (const key of ["sl", "tp", "tp1", "tp2", "tp3", "open", "wins", "closed"]) score[key] += record[key] || 0;
+  for (const move of row.moves || []) score.moves.push(move);
+}
+
+function finishScore(style, score) {
+  const moves = score.moves.slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  let account = 1000;
+  let equity = 0;
+  let peak = 0;
+  let maxDrop = 0;
+  for (const move of moves) {
+    const percent = Number(move.percent);
+    if (!Number.isFinite(percent)) continue;
+    equity += percent;
+    peak = Math.max(peak, equity);
+    maxDrop = Math.max(maxDrop, peak - equity);
+    account *= 1 + percent / 100;
+    if (account < 0) account = 0;
+  }
+  return {
+    style,
+    style_label: DESK[style].label,
+    win_rate: score.closed ? score.wins / score.closed : null,
+    closed_trades: score.closed,
+    wins: score.wins,
+    sl_hit: score.sl,
+    tp_hit: score.tp,
+    tp1_hit: score.tp1,
+    tp2_hit: score.tp2,
+    tp3_hit: score.tp3,
+    open: score.open,
+    account_start: 1000,
+    account_end: account,
+    expectancy: score.closed ? equity / score.closed : null,
+    net_profit: score.closed ? equity : null,
+    max_drawdown_fraction: peak > 0 ? maxDrop / peak : equity < 0 ? 1 : 0,
   };
 }
 
@@ -254,6 +311,8 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
   const fresh = loaded.status === "live" || loaded.status === "delayed";
   const action = fresh || decision.action === "NO_TRADE" || decision.action === "WAITING_FOR_CONFIRMATION" ? decision.action : "WAITING_FOR_CONFIRMATION";
   const record = trackRecord(loaded.bars, trail, style);
+  const moves = record.moves || [];
+  delete record.moves;
   return {
     instrument_id: id,
     display_name: id,
@@ -291,6 +350,7 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     original_stop: decision.original_stop ?? decision.stop,
     plan: fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`,
     record,
+    moves,
     trail: decision.trail || null,
     orders_sent: false,
   };
@@ -805,14 +865,13 @@ function collectTrades(bars, trail = true, style = "liquidity") {
 
 function trackRecord(bars, trail = true, style = "liquidity") {
   const resolved = collectTrades(bars, trail, style);
-  const record = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: resolved.open ? 1 : 0, win_rate: null };
-  let closedCount = 0;
-  let wins = 0;
+  const record = { sl: 0, tp: 0, tp1: 0, tp2: 0, tp3: 0, open: resolved.open ? 1 : 0, wins: 0, closed: 0, win_rate: null, moves: [] };
   for (const trade of resolved.trades) {
     const percent = outcomePercent(trade);
     if (percent != null) {
-      closedCount += 1;
-      if (percent > 0) wins += 1;
+      record.closed += 1;
+      if (percent > 0) record.wins += 1;
+      record.moves.push({ time: trade.time, percent });
     }
     if (trade.sawTp1) {
       record.tp += 1;
@@ -820,7 +879,7 @@ function trackRecord(bars, trail = true, style = "liquidity") {
       if (record[key] != null) record[key] += 1;
     } else if (trade.status === "sl") record.sl += 1;
   }
-  record.win_rate = closedCount ? wins / closedCount : null;
+  record.win_rate = record.closed ? record.wins / record.closed : null;
   return record;
 }
 
@@ -887,6 +946,7 @@ async function runBacktest(body) {
     });
   }
   const record = trackRecord(bars, trailing, style);
+  delete record.moves;
   const closed = trades.filter((trade) => trade.pnl != null);
   const wins = closed.filter((trade) => trade.pnl > 0);
   let equity = 0;
