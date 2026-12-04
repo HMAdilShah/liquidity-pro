@@ -306,14 +306,29 @@ class _HomePageState extends State<HomePage> {
     if (id != null) _choose(id);
   }
 
+  String _resultLabel(Object? level, Object? entry, String? action) {
+    if (level is! num || entry is! num || entry == 0) return '';
+    final value = action == 'SELL' ? (entry - level) / entry * 100 : (level - entry) / entry * 100;
+    final text = value.abs().toStringAsFixed(2);
+    if (value > 0) return 'Win $text%';
+    if (value < 0) return 'Loss $text%';
+    return '0.00%';
+  }
+
   Future<void> _copyTicket(Map<String, dynamic> row) async {
+    final action = row['action']?.toString();
+    final entry = row['entry'];
+    String line(String name, Object? price) {
+      final result = _resultLabel(price, entry, action);
+      return result.isEmpty ? '$name ${_copyPrice(price)}' : '$name ${_copyPrice(price)}  $result';
+    }
     final lines = [
-      'Ready to place ${actionLabel(row['action']?.toString())} ${row['instrument_id']}',
-      'Entry ${_copyPrice(row['entry'])}',
-      'SL ${_copyPrice(row['stop'])}',
-      'TP1 ${_copyPrice(row['tp1'])}',
-      'TP2 ${_copyPrice(row['tp2'])}',
-      'TP3 ${_copyPrice(row['tp3'])}',
+      'Ready to place ${actionLabel(action)} ${row['instrument_id']}',
+      'Entry ${_copyPrice(entry)}',
+      line('SL', row['stop']),
+      line('TP1', row['tp1']),
+      line('TP2', row['tp2']),
+      line('TP3', row['tp3']),
     ];
     await Clipboard.setData(ClipboardData(text: lines.join('\n')));
     if (!mounted) return;
@@ -444,11 +459,11 @@ class _HomePageState extends State<HomePage> {
         spacing: 8,
         runSpacing: 8,
         children: [
-          _level('Entry', entry, null, const Color(0xFFD4A853)),
-          _level('SL', shown['stop'], entry, const Color(0xFFFF5D73)),
-          _level('TP1', shown['tp1'], entry, const Color(0xFF3DD68C)),
-          _level('TP2', shown['tp2'], entry, const Color(0xFF7DCEA0)),
-          _level('TP3', shown['tp3'], entry, const Color(0xFF5DADE2)),
+          _level('Entry', entry, null, const Color(0xFFD4A853), action),
+          _level('SL', shown['stop'], entry, const Color(0xFFFF5D73), action),
+          _level('TP1', shown['tp1'], entry, const Color(0xFF3DD68C), action),
+          _level('TP2', shown['tp2'], entry, const Color(0xFF7DCEA0), action),
+          _level('TP3', shown['tp3'], entry, const Color(0xFF5DADE2), action),
         ],
       ),
       const SizedBox(height: 12),
@@ -542,7 +557,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _level(String name, Object? price, Object? entry, Color color) {
+  Widget _level(String name, Object? price, Object? entry, Color color, String? action) {
     return InkWell(
       onTap: price == null ? null : () => _copyLevel(name, price),
       child: Container(
@@ -559,7 +574,7 @@ class _HomePageState extends State<HomePage> {
             Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w700)),
             const SizedBox(height: 4),
             Text(pretty(price), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-            Text(name == 'Entry' ? 'Tap to copy' : percentFrom(price, entry), style: TextStyle(color: color)),
+            Text(name == 'Entry' ? 'Tap to copy' : _resultLabel(price, entry, action), style: TextStyle(color: _resultLabel(price, entry, action).startsWith('Win') ? const Color(0xFF3DD68C) : color)),
           ],
         ),
       ),
@@ -580,7 +595,7 @@ class _HomePageState extends State<HomePage> {
                   children: [
                     Expanded(
                       child: Text(
-                        'Ready to place ${actionLabel(row['action']?.toString())} ${row['instrument_id']} · Entry ${pretty(row['entry'])} · SL ${pretty(row['stop'])} ${percentFrom(row['stop'], row['entry'])}',
+                        'Ready to place ${actionLabel(row['action']?.toString())} ${row['instrument_id']} · Entry ${pretty(row['entry'])} · SL ${pretty(row['stop'])} ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                     ),
@@ -764,8 +779,8 @@ class _HomePageState extends State<HomePage> {
                   children: [
                     Text(updateTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
                     const SizedBox(height: 6),
-                    _copyButton('New SL', updateStop, const Color(0xFFFF5D73)),
-                    _copyButton('Next TP', updateAim, const Color(0xFF3DD68C)),
+                    _copyButton('New SL', updateStop, const Color(0xFFFF5D73), entry: row['entry'], action: row['action']?.toString()),
+                    _copyButton('Next TP', updateAim, const Color(0xFF3DD68C), entry: row['entry'], action: row['action']?.toString()),
                     const SizedBox(height: 6),
                     SizedBox(
                       width: double.infinity,
@@ -780,10 +795,10 @@ class _HomePageState extends State<HomePage> {
             ],
             const SizedBox(height: 8),
             _copyButton('Entry', row['entry'], const Color(0xFFD4A853)),
-            _copyButton('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73)),
-            _copyButton('TP1', row['tp1'], const Color(0xFF3DD68C)),
-            _copyButton('TP2', row['tp2'], const Color(0xFF7DCEA0)),
-            _copyButton('TP3', row['tp3'], const Color(0xFF5DADE2)),
+            _copyButton('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: row['action']?.toString()),
+            _copyButton('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: row['action']?.toString()),
+            _copyButton('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: row['action']?.toString()),
+            _copyButton('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: row['action']?.toString()),
             const SizedBox(height: 8),
             if (status == 'open') ...[
               SizedBox(
@@ -812,8 +827,10 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _copyButton(String name, Object? price, Color color) {
+  Widget _copyButton(String name, Object? price, Color color, {Object? entry, String? action}) {
     final text = _copyPrice(price);
+    final result = _resultLabel(price, entry, action);
+    final resultColor = result.startsWith('Win') ? const Color(0xFF3DD68C) : const Color(0xFFFF5D73);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: SizedBox(
@@ -826,8 +843,16 @@ class _HomePageState extends State<HomePage> {
           ),
           child: Row(
             children: [
-              SizedBox(width: 72, child: Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
-              Expanded(child: Text(text.isEmpty ? '—' : text, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
+              SizedBox(width: 64, child: Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(text.isEmpty ? '—' : text, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                    if (result.isNotEmpty) Text(result, style: TextStyle(color: resultColor, fontWeight: FontWeight.w700, fontSize: 13)),
+                  ],
+                ),
+              ),
               const Icon(Icons.copy, size: 16),
             ],
           ),
@@ -896,7 +921,7 @@ class _HomePageState extends State<HomePage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-                        Text('SL ${percentFrom(row['stop'], row['entry'])}  TP1 ${percentFrom(row['tp1'], row['entry'])}', style: const TextStyle(fontSize: 11, color: Color(0xFF8B98A5))),
+                        Text('SL ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}  TP1 ${_resultLabel(row['tp1'], row['entry'], row['action']?.toString())}', style: const TextStyle(fontSize: 11, color: Color(0xFF8B98A5))),
                       ],
                     ),
                   ),

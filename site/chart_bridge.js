@@ -79,11 +79,11 @@
         axisLabelVisible: true,
       }));
     }
-    function moveLabel(name, price, entry) {
+    function moveLabel(name, price, entry, action) {
       if (entry === null || entry === undefined || !isFinite(entry) || entry === 0 || !isFinite(price)) return name;
-      var pct = ((price - entry) / entry) * 100;
-      var sign = pct > 0 ? "+" : "";
-      return name + " " + sign + pct.toFixed(2) + "%";
+      var pct = action === "SELL" ? ((entry - price) / entry) * 100 : ((price - entry) / entry) * 100;
+      var word = pct > 0 ? "Win" : pct < 0 ? "Loss" : "";
+      return name + " " + word + " " + Math.abs(pct).toFixed(2) + "%";
     }
     var decision = payload.decision || {};
     var levels = decision.levels || {};
@@ -92,11 +92,12 @@
     var tp1Price = levels.tp1 != null ? levels.tp1 : decision.tp1;
     var tp2Price = levels.tp2 != null ? levels.tp2 : decision.tp2;
     var tp3Price = levels.tp3 != null ? levels.tp3 : decision.tp3;
+    var action = decision.action;
     tradeLine(entryPrice, "#d4a853", "Entry");
-    tradeLine(stopPrice, "#ff5d73", moveLabel("SL", stopPrice, entryPrice));
-    tradeLine(tp1Price, "#3dd68c", moveLabel("TP1", tp1Price, entryPrice));
-    tradeLine(tp2Price, "#7dcea0", moveLabel("TP2", tp2Price, entryPrice));
-    tradeLine(tp3Price, "#5dade2", moveLabel("TP3", tp3Price, entryPrice));
+    tradeLine(stopPrice, "#ff5d73", moveLabel("SL", stopPrice, entryPrice, action));
+    tradeLine(tp1Price, "#3dd68c", moveLabel("TP1", tp1Price, entryPrice, action));
+    tradeLine(tp2Price, "#7dcea0", moveLabel("TP2", tp2Price, entryPrice, action));
+    tradeLine(tp3Price, "#5dade2", moveLabel("TP3", tp3Price, entryPrice, action));
     series.setMarkers([]);
     series.applyOptions({
       autoscaleInfoProvider: function () {
