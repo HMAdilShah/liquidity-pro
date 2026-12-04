@@ -36,6 +36,28 @@
 </head>
 <body>
   <script>
+    window.liquidityInstaller = {
+      prompt: null,
+      install: async function () {
+        if (window.matchMedia("(display-mode: standalone)").matches) {
+          return "LiquidityPro is already installed on this device.";
+        }
+        if (!this.prompt) {
+          return "On Mac: in Safari choose File → Add to Dock. In Chrome or Edge, use the install icon in the address bar.";
+        }
+        var prompt = this.prompt;
+        this.prompt = null;
+        await prompt.prompt();
+        var result = await prompt.userChoice;
+        return result.outcome === "accepted"
+          ? "LiquidityPro is being installed."
+          : "Installation was cancelled.";
+      }
+    };
+    window.addEventListener("beforeinstallprompt", function (event) {
+      event.preventDefault();
+      window.liquidityInstaller.prompt = event;
+    });
     window.liquidityAlerts = {
       permission: function () {
         return ("Notification" in window) ? Notification.permission : "unsupported";

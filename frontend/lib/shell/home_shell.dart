@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api_client.dart';
+import '../core/install_app.dart';
 import '../core/open_link.dart';
 import '../features/home_page.dart';
 import '../notifications/browser_notice.dart';
@@ -151,7 +152,7 @@ class _HomeShellState extends State<HomeShell> {
             ],
           ),
           _soundPicker(),
-          if (kIsWeb) _androidDownload(),
+          if (kIsWeb) _appDownloads(),
         ],
       ),
       );
@@ -172,18 +173,34 @@ class _HomeShellState extends State<HomeShell> {
           const SizedBox(height: 8),
           for (final desk in _desks) _deskSwitch(desk.$1, desk.$2),
           _soundPicker(),
-          if (kIsWeb) _androidDownload(),
+          if (kIsWeb) _appDownloads(),
         ],
       ),
     );
   }
 
-  Widget _androidDownload() {
+  Widget _appDownloads() {
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: OutlinedButton(
-        onPressed: () => openLink('${Uri.base.origin}/liquidity-pro.apk'),
-        child: const Text('Download Android app'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OutlinedButton.icon(
+            onPressed: () => openLink('${Uri.base.origin}/liquidity-pro.apk'),
+            icon: const Icon(Icons.android, size: 18),
+            label: const Text('Android app (APK)'),
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final message = await installOnMac();
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+            },
+            icon: const Icon(Icons.laptop_mac, size: 18),
+            label: const Text('Install on Mac'),
+          ),
+        ],
       ),
     );
   }

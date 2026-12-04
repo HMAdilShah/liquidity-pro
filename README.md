@@ -62,6 +62,10 @@ flutter build apk --release
 
 The APK is written to `frontend/build/app/outputs/flutter-apk/app-release.apk`. Android needs the SDK and accepted licenses. Install the file on the phone and allow installs from this source.
 
+## Install on Mac
+
+Open the published desk in Chrome or Edge and choose **Install on Mac** in Settings. When the browser does not show its native install prompt, use the install icon in the address bar. In Safari, choose **File → Add to Dock**. This creates a standalone Mac app window backed by the same private web desk; sign-in and updates remain managed by the published app.
+
 ## Exness
 
 Copy the gateway host from the DNS widget in Exness Key Management into `EXNESS_GATEWAY_URL`. Add the API key, account id, and Ed25519 private key to `.env`. Do not commit that file. Discovery will mark an instrument executable only when the account's instrument list returns it.
