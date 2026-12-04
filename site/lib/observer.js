@@ -178,6 +178,7 @@ async function rowFor(id, trail = true) {
     tp1: decision.tp1,
     tp2: decision.tp2,
     tp3: decision.tp3,
+    risk_percent: decision.risk_percent,
     rr1: decision.rr1,
     score: decision.score,
     data_status: loaded.status,
@@ -304,37 +305,60 @@ function plan(bars) {
     const bar = closed[index];
     for (const pool of pools) {
       if (pool.index >= index || index - pool.index > 48) continue;
-      if (pool.side === "BSL" && bar.high > pool.price && bar.close < pool.price) {
-        setup = { direction: "bearish", pool: pool.price, extreme: bar.high, index, time: bar.time };
+      if (pool.side === "BSL" && bar.high > pool.price) {
+        setup = { direction: "bearish", pool: pool.price, extreme: bar.high, index, time: bar.time, reclaimed: bar.close < pool.price, projected: false };
       }
-      if (pool.side === "SSL" && bar.low < pool.price && bar.close > pool.price) {
-        setup = { direction: "bullish", pool: pool.price, extreme: bar.low, index, time: bar.time };
+      if (pool.side === "SSL" && bar.low < pool.price) {
+        setup = { direction: "bullish", pool: pool.price, extreme: bar.low, index, time: bar.time, reclaimed: bar.close > pool.price, projected: false };
       }
     }
   }
+  if (!setup) {
+    const ssl = [...pools].reverse().find((pool) => pool.side === "SSL");
+    const bsl = [...pools].reverse().find((pool) => pool.side === "BSL");
+    const bullish = Boolean(ssl) && (!bsl || ssl.index >= bsl.index);
+    const pool = bullish ? ssl : bsl;
+    if (pool) {
+      const swingBar = closed[pool.index] || last;
+      setup = {
+        direction: bullish ? "bullish" : "bearish",
+        pool: pool.price,
+        extreme: pool.price,
+        index: pool.index,
+        time: swingBar.time,
+        reclaimed: false,
+        projected: true,
+      };
+    }
+  }
   if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, ...times(last.time) };
-  const buffer = Math.max(atr * 0.1, tick(last.close));
+  const buffer = tick(last.close);
   const entry = setup.pool;
   const stop = setup.direction === "bullish" ? setup.extreme - buffer : setup.extreme + buffer;
   const risk = Math.abs(entry - stop);
+  const riskPct = entry ? (risk / entry) * 100 : 0;
   const targets = opposing(pools, setup.direction, entry, risk);
-  const recent = closed.length - 1 - setup.index <= 8;
+  const recent = !setup.projected && closed.length - 1 - setup.index <= 8;
   const side = setup.direction === "bullish" ? "BUY" : "SELL";
-  const action = recent && targets[0] != null ? side : recent ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
+  const riskWide = riskPct > 0.45;
+  const action = recent && setup.reclaimed !== false && targets[0] != null && !riskWide ? side : targets[0] != null ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
   const text = action === "BUY" || action === "SELL"
-    ? `${action} is ready to place. Entry, SL, and the targets are on the chart. You place the order. Nothing is sent.`
-    : action === "WAITING_FOR_CONFIRMATION"
-      ? "The sweep is fresh, but a target is not confirmed yet."
-      : "The sweep is no longer fresh. No trade.";
+    ? `${action} is ready to place. The stop sits one tick past the sweep, so the extra cushion is not added. Risk is ${riskPct.toFixed(2)}%. You place the order. Nothing is sent.`
+    : riskWide
+      ? `Levels are drawn, but the stop is ${riskPct.toFixed(2)}% away. That is more risk than this desk will call ready.`
+      : action === "WAITING_FOR_CONFIRMATION"
+        ? "Entry, stop, and targets are drawn from the nearest liquidity. This is not a ready order yet."
+        : "No target is confirmed, so this is not an order.";
   return {
     action,
     instrument_id: null,
-    entry: action === "NO_TRADE" ? null : entry,
-    stop: action === "NO_TRADE" ? null : stop,
-    tp1: action === "NO_TRADE" ? null : targets[0] || null,
-    tp2: action === "NO_TRADE" ? null : targets[1] || null,
-    tp3: action === "NO_TRADE" ? null : targets[2] || null,
-    rr1: action === "NO_TRADE" || !targets[0] || risk === 0 ? null : Math.abs(targets[0] - entry) / risk,
+    entry,
+    stop,
+    tp1: targets[0] || null,
+    tp2: targets[1] || null,
+    tp3: targets[2] || null,
+    rr1: !targets[0] || risk === 0 ? null : Math.abs(targets[0] - entry) / risk,
+    risk_percent: riskPct,
     score: null,
     score_is_probability: false,
     data_timestamp: last.time,
@@ -343,11 +367,11 @@ function plan(bars) {
     rejection_reasons: action === "NO_TRADE" ? [{ code: "STALE_SETUP", message: text }] : [],
     explanation: [text, "The score is a rules checklist, not a probability.", "Orders are not sent."],
     levels: {
-      entry: action === "NO_TRADE" ? null : entry,
-      stop: action === "NO_TRADE" ? null : stop,
-      tp1: action === "NO_TRADE" ? null : targets[0] || null,
-      tp2: action === "NO_TRADE" ? null : targets[1] || null,
-      tp3: action === "NO_TRADE" ? null : targets[2] || null,
+      entry,
+      stop,
+      tp1: targets[0] || null,
+      tp2: targets[1] || null,
+      tp3: targets[2] || null,
       sweep_extreme: setup.extreme,
       reclaim: setup.pool,
       projected: true,
@@ -359,7 +383,7 @@ function plan(bars) {
     fvgs: [],
     order_blocks: [],
     plan: text,
-    setup_time: setup.time,
+    setup_time: setup.projected ? null : setup.time,
     ...times(setup.time),
   };
 }
@@ -539,6 +563,12 @@ async function runBacktest(body) {
     maxDrop = Math.max(maxDrop, peak - equity);
   }
   const winRate = closed.length ? wins.length / closed.length : null;
+  let account = 1000;
+  for (const trade of closed) {
+    if (trade.percent == null) continue;
+    account *= 1 + trade.percent / 100;
+    if (account < 0) account = 0;
+  }
   return {
     instrument_id: id,
     timeframe: body.timeframe || "M15",
@@ -553,6 +583,8 @@ async function runBacktest(body) {
       net_profit: closed.length ? equity : null,
       max_drawdown_fraction: peak > 0 ? maxDrop / peak : equity < 0 ? 1 : 0,
       ratio_note: "Win rate is closed targets divided by closed trades. A result on public prices is not a promise of profit.",
+      account_start: 1000,
+      account_end: account,
       sl_hit: record.sl,
       tp_hit: record.tp,
       tp1_hit: record.tp1,

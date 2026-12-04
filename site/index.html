@@ -61,22 +61,25 @@
       sound: function () {
         var Context = window.AudioContext || window.webkitAudioContext;
         if (!Context) return;
-        var audio = new Context();
-        function beep(frequency, at) {
+        var audio = window.liquidityAlerts._audio || new Context();
+        window.liquidityAlerts._audio = audio;
+        if (audio.state === "suspended") audio.resume();
+        function pop(frequency, at, length) {
           var osc = audio.createOscillator();
           var gain = audio.createGain();
           osc.type = "sine";
-          osc.frequency.value = frequency;
+          osc.frequency.setValueAtTime(frequency, audio.currentTime + at);
+          osc.frequency.exponentialRampToValueAtTime(frequency * 1.5, audio.currentTime + at + length);
           gain.gain.setValueAtTime(0.0001, audio.currentTime + at);
-          gain.gain.exponentialRampToValueAtTime(0.09, audio.currentTime + at + 0.02);
-          gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + at + 0.28);
+          gain.gain.exponentialRampToValueAtTime(0.12, audio.currentTime + at + 0.015);
+          gain.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + at + length);
           osc.connect(gain);
           gain.connect(audio.destination);
           osc.start(audio.currentTime + at);
-          osc.stop(audio.currentTime + at + 0.3);
+          osc.stop(audio.currentTime + at + length + 0.02);
         }
-        beep(784, 0);
-        beep(1046, 0.18);
+        pop(620, 0, 0.09);
+        pop(880, 0.11, 0.14);
       },
       ping: function () {
         if (!("serviceWorker" in navigator)) return;
