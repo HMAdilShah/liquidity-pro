@@ -97,7 +97,7 @@ const DESK = {
   },
   price: {
     label: "Price action",
-    instruction: "You place every trade. This desk follows a pin bar or an engulfing candle. Entry is that candle's close, and the stop sits beyond the candle. Nothing is sent to a broker.",
+    instruction: "You place every trade. This desk follows an engulfing candle that turns a short push the other way. Entry is that candle's close, and the stop sits beyond the candle. Nothing is sent to a broker.",
   },
   swing: {
     label: "Swing trades",
@@ -576,20 +576,22 @@ function planFor(bars, style) {
 function priceSignal(bar, prev, atr) {
   const range = Math.max(bar.high - bar.low, tick(bar.close));
   const body = Math.abs(bar.close - bar.open);
-  const upper = bar.high - Math.max(bar.close, bar.open);
-  const lower = Math.min(bar.close, bar.open) - bar.low;
   const prior = Math.abs(prev.close - prev.open);
   const bullEngulf = bar.close > bar.open && prev.close < prev.open && bar.close >= prev.open && bar.open <= prev.close && body >= prior && range >= atr * 0.45;
   const bearEngulf = bar.close < bar.open && prev.close > prev.open && bar.close <= prev.open && bar.open >= prev.close && body >= prior && range >= atr * 0.45;
-  const bullPin = lower >= Math.max(body, tick(bar.close)) * 2 && lower > upper && (bar.close - bar.low) / range >= 0.62 && bar.low < prev.low && range >= atr * 0.4;
-  const bearPin = upper >= Math.max(body, tick(bar.close)) * 2 && upper > lower && (bar.high - bar.close) / range >= 0.62 && bar.high > prev.high && range >= atr * 0.4;
-  if (bullEngulf || bullPin) return { direction: "bullish", pool: bar.close, extreme: bar.low, close: bar.close };
-  if (bearEngulf || bearPin) return { direction: "bearish", pool: bar.close, extreme: bar.high, close: bar.close };
+  if (bullEngulf) return { direction: "bullish", pool: bar.close, extreme: bar.low, close: bar.close };
+  if (bearEngulf) return { direction: "bearish", pool: bar.close, extreme: bar.high, close: bar.close };
   return null;
 }
 
+function turnedAgainst(found, closed, index) {
+  const earlier = closed[Math.max(0, index - 3)].close;
+  const prior = closed[index - 1].close;
+  return found.direction === "bullish" ? prior < earlier : prior > earlier;
+}
+
 function pricePlan(bars) {
-  const empty = base("NO_TRADE", null, "No pin bar or engulfing candle.");
+  const empty = base("NO_TRADE", null, "No engulfing candle after a short push.");
   if (bars.length < 20) return { ...empty, order_valid: false, manage_stage: "none" };
   const closed = bars.slice(0, -1);
   const last = closed[closed.length - 1];
@@ -598,13 +600,13 @@ function pricePlan(bars) {
   let setup = null;
   for (let index = Math.max(5, closed.length - 8); index < closed.length; index += 1) {
     const found = priceSignal(closed[index], closed[index - 1], atr);
-    if (!found) continue;
+    if (!found || !turnedAgainst(found, closed, index)) continue;
     setup = { ...found, index, time: closed[index].time, reclaimed: true, projected: false };
   }
   if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, order_valid: false, manage_stage: "none", ...times(last.time) };
   const recent = closed.length - 1 - setup.index <= 8;
   return packSetup(setup, pools, atr, closed, last, recent, recent
-    ? "Price action is ready. Entry is the candle close, and the stop sits beyond that candle. You place the order. Nothing is sent."
+    ? "Price action is ready. An engulfing candle turned the last push. Entry is that candle's close, and the stop sits beyond the candle. You place the order. Nothing is sent."
     : "The price-action candle is no longer fresh, so this is not a ready order.");
 }
 

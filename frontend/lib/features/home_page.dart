@@ -25,6 +25,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? _board;
   List<Map<String, dynamic>> _orders = const [];
+  String? _openSymbol;
   Map<String, dynamic>? _comparison;
   Map<String, dynamic>? _chart;
   Map<String, dynamic>? _backtest;
@@ -65,8 +66,7 @@ class _HomePageState extends State<HomePage> {
     _chart = null;
     _backtest = null;
     _backtestError = null;
-    _selected = null;
-    _sticky = const [];
+    if (_openSymbol != null) _selected = _openSymbol;
     _loading = true;
     _load();
   }
@@ -294,6 +294,33 @@ class _HomePageState extends State<HomePage> {
     await prefs.setString('trade-todo', jsonEncode(_todoStatus));
   }
 
+  void _openTrade(Map<String, dynamic> row) {
+    final id = row['instrument_id']?.toString();
+    final style = row['style']?.toString();
+    _openSymbol = id;
+    if (style != null && style != widget.style && widget.onStyle != null) {
+      widget.onStyle!(style);
+      return;
+    }
+    if (id != null) _choose(id);
+  }
+
+  Future<void> _copyTicket(Map<String, dynamic> row) async {
+    final lines = [
+      'Ready to place ${actionLabel(row['action']?.toString())} ${row['instrument_id']}',
+      'Entry ${_copyPrice(row['entry'])}',
+      'SL ${_copyPrice(row['stop'])}',
+      'TP1 ${_copyPrice(row['tp1'])}',
+      'TP2 ${_copyPrice(row['tp2'])}',
+      'TP3 ${_copyPrice(row['tp3'])}',
+    ];
+    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(duration: Duration(milliseconds: 900), content: Text('Ticket copied')),
+    );
+  }
+
   Future<void> _copyLevel(String name, Object? price) async {
     final text = _copyPrice(price);
     if (text.isEmpty) return;
@@ -346,20 +373,16 @@ class _HomePageState extends State<HomePage> {
         final chart = _chartPanel();
         final tools = _tools(shown);
         final pairs = _pairGrid(rows, wide);
+        final tickets = _ticketBoard(wide);
+        final details = _details(shown, pairs, tools, follow);
         if (!wide) {
           return ListView(
             children: [
-              _todoList(_orders),
-              const SizedBox(height: 12),
               _alertBanner(),
-              _bestPanel(),
+              tickets,
               const SizedBox(height: 12),
-              pairs,
-              const SizedBox(height: 12),
-              ...follow,
               chart,
-              const SizedBox(height: 12),
-              tools,
+              details,
             ],
           );
         }
@@ -367,27 +390,21 @@ class _HomePageState extends State<HomePage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
-              flex: 5,
+              flex: 3,
               child: ListView(
                 children: [
                   _alertBanner(),
-                  _bestPanel(),
-                  const SizedBox(height: 12),
-                  pairs,
-                  const SizedBox(height: 12),
-                  ...follow,
-                  chart,
+                  tickets,
                 ],
               ),
             ),
             const SizedBox(width: 16),
-            SizedBox(
-              width: 400,
+            Expanded(
+              flex: 2,
               child: ListView(
                 children: [
-                  _todoList(_orders),
-                  const SizedBox(height: 12),
-                  tools,
+                  chart,
+                  details,
                 ],
               ),
             ),
@@ -622,25 +639,48 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _todoList(List<Map<String, dynamic>> rows) {
-    final available = rows.where(_showInList).toList();
+  List<Map<String, dynamic>> _readyRows() {
+    final available = _orders.where(_showInList).toList();
     available.sort((a, b) {
       final left = DateTime.tryParse(a['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
       final right = DateTime.tryParse(b['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
       return right.compareTo(left);
     });
+    return available;
+  }
+
+  Widget _ticketBoard(bool wide) {
+    final available = _readyRows();
+    final cards = <Widget>[];
+    if (!wide) {
+      cards.addAll(available.map(_todoCard));
+    } else {
+      for (var index = 0; index < available.length; index += 2) {
+        cards.add(Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: _todoCard(available[index], pad: false)),
+              const SizedBox(width: 12),
+              Expanded(child: index + 1 < available.length ? _todoCard(available[index + 1], pad: false) : const SizedBox.shrink()),
+            ],
+          ),
+        ));
+      }
+    }
     final since = _clearedAt == null ? null : _pktLabel(_clearedAt!);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Ready to place', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+        Text('Ready to place · ${available.length}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
         Text(since == null
-            ? 'Newest first. A trade leaves the moment it is no longer valid.'
-            : 'Newest first, since $since. A trade leaves the moment it is no longer valid.'),
+            ? 'Tap a price to copy it, then place the order. Newest first. A trade leaves as soon as it is invalid.'
+            : 'Newest first, since $since. Tap a price to copy it. A trade leaves as soon as it is invalid.'),
         const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
+        Align(
+          alignment: Alignment.centerLeft,
           child: OutlinedButton(
             onPressed: _orders.isEmpty && _clearedAt != null ? null : _clearFromNow,
             child: const Text('Clear'),
@@ -650,15 +690,28 @@ class _HomePageState extends State<HomePage> {
         if (available.isEmpty)
           Panel(child: Text(widget.enabled.isEmpty
               ? 'Every desk is off. Turn one on in Settings.'
-              : since == null
-                  ? 'No trade is ready to place.'
-                  : 'No new trade since $since.')),
-        for (final row in available) _todoCard(row),
+              : 'No trade is ready to place.')),
+        ...cards,
       ],
     );
   }
 
-  Widget _todoCard(Map<String, dynamic> row) {
+  Widget _details(Map<String, dynamic>? shown, Widget pairs, Widget tools, List<Widget> follow) {
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      title: const Text('Pairs, win rate, and backtest'),
+      children: [
+        _bestPanel(),
+        const SizedBox(height: 12),
+        pairs,
+        const SizedBox(height: 12),
+        ...follow,
+        tools,
+      ],
+    );
+  }
+
+  Widget _todoCard(Map<String, dynamic> row, {bool pad = true}) {
     final id = _tradeId(row);
     final status = _todoStatus[id] ?? 'open';
     final needs = _needsUpdate(row);
@@ -666,9 +719,15 @@ class _HomePageState extends State<HomePage> {
     final updateStop = row['manage_stop'] ?? row['stop'];
     final updateAim = row['manage_aim'] ?? row['tp2'];
     final updateTitle = stage == 'aim_tp3' ? 'Move the stop to TP1' : 'Move the stop to break even';
+    final selected = row['instrument_id']?.toString() == _selected && (row['style']?.toString() ?? widget.style) == widget.style;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Panel(
+      padding: EdgeInsets.only(bottom: pad ? 8 : 0),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: selected ? const Color(0xFFD4A853) : Colors.transparent, width: 2),
+        ),
+        child: Panel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -725,12 +784,20 @@ class _HomePageState extends State<HomePage> {
             _copyButton('TP2', row['tp2'], const Color(0xFF7DCEA0)),
             _copyButton('TP3', row['tp3'], const Color(0xFF5DADE2)),
             const SizedBox(height: 8),
-            if (status == 'open')
+            if (status == 'open') ...[
               SizedBox(
                 width: double.infinity,
-                child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Placed')),
-              )
-            else
+                child: OutlinedButton(onPressed: () => _copyTicket(row), child: const Text('Copy ticket')),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(child: OutlinedButton(onPressed: () => _openTrade(row), child: const Text('Chart'))),
+                  const SizedBox(width: 8),
+                  Expanded(child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Placed'))),
+                ],
+              ),
+            ] else
               Row(
                 children: [
                   Expanded(child: Text(status == 'tp2' ? 'Stop is at TP1. Aim at TP3.' : status == 'tp1' ? 'Stop is at entry. Aim at TP2.' : 'Order is placed. Stop stays until TP1.')),
@@ -739,6 +806,7 @@ class _HomePageState extends State<HomePage> {
               ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -758,7 +826,7 @@ class _HomePageState extends State<HomePage> {
           child: Row(
             children: [
               SizedBox(width: 72, child: Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
-              Expanded(child: Text(text.isEmpty ? '—' : text, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700))),
+              Expanded(child: Text(text.isEmpty ? '—' : text, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700))),
               const Icon(Icons.copy, size: 16),
             ],
           ),
@@ -773,7 +841,7 @@ class _HomePageState extends State<HomePage> {
       return const SizedBox(height: 280, child: Panel(child: Text('No chart for this symbol yet.')));
     }
     return SizedBox(
-      height: 520,
+      height: 420,
       child: Panel(
         padding: EdgeInsets.zero,
         child: StrategyChart(key: ValueKey('$_selected-$_trail'), payload: chart),

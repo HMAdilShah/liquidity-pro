@@ -26,7 +26,7 @@ class _HomeShellState extends State<HomeShell> {
 
   static const _desks = [
     ('liquidity', 'Liquidity', 'Sweep and reclaim'),
-    ('price', 'Price action', 'Pin bar or engulfing'),
+    ('price', 'Price action', 'Engulfing after a push'),
     ('swing', 'Swing trades', 'Pullback to the trend swing'),
   ];
 
