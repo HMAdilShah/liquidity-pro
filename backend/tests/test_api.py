@@ -46,6 +46,24 @@ def test_observer_draws_a_manual_signal_and_sends_no_order(client):
     assert missing.status_code == 404
 
 
+def test_dashboard_follows_the_ready_signal(client):
+    from app.services.live_feed import TAPE
+
+    idle = client.get("/api/dashboard").json()
+    assert idle["orders_sent"] is False
+    assert idle["follow"] is None
+    TAPE.quotes["XAUUSD"] = {"status": "delayed", "price": 2550.0, "vendor_symbol": "GC=F", "age_seconds": 5, "note": "COMEX gold futures via Yahoo Finance."}
+    board = client.get("/api/observer").json()
+    assert board["follow"]["instrument_id"] == "XAUUSD"
+    assert board["follow"]["action"] == "BUY"
+    assert board["follow"]["orders_sent"] is False
+    assert board["follow"]["entry"] is not None
+    body = client.get("/api/dashboard").json()
+    assert body["follow"]["headline"] == "Follow BUY XAUUSD"
+    assert body["follow"]["stop"] is not None
+    assert body["orders_sent"] is False
+
+
 def test_health_and_dashboard_show_simulation_and_execution_off(client):
     health = client.get("/api/health")
     assert health.status_code == 200

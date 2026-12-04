@@ -23,8 +23,8 @@ class _HomeShellState extends State<HomeShell> {
   Widget build(BuildContext context) {
     final api = LiquidityApi(widget.baseUrl);
     final pages = <_Destination>[
-      _Destination('Observer', Icons.visibility_outlined, ObserverPage(api: api)),
       _Destination('Dashboard', Icons.dashboard_outlined, DashboardPage(api: api)),
+      _Destination('Observer', Icons.visibility_outlined, ObserverPage(api: api)),
       _Destination('Charts', Icons.candlestick_chart_outlined, ChartsPage(api: api)),
       _Destination('Scanner', Icons.radar_outlined, ScannerPage(api: api)),
       _Destination('Liquidity', Icons.water_outlined, LiquidityPage(api: api)),

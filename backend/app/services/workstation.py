@@ -269,6 +269,8 @@ def _manual_row(db: Session, instrument_id: str) -> dict:
         "age_seconds": quote.get("age_seconds"),
         "note": quote.get("note") or (FEEDS.get(instrument_id) or {}).get("note"),
         "fresh": fresh,
+        "tp2": payload.get("tp2"),
+        "tp3": payload.get("tp3"),
         "plan": plan,
         "orders_sent": False,
     }
@@ -277,6 +279,9 @@ def _manual_row(db: Session, instrument_id: str) -> dict:
 def observer_board(db: Session) -> dict:
     rows = [_manual_row(db, instrument_id) for instrument_id in FEEDS]
     rows.sort(key=lambda item: ({"BUY": 0, "SELL": 1, "WAITING_FOR_CONFIRMATION": 2}.get(item["action"], 3), item["instrument_id"]))
+    ready = [row for row in rows if row["action"] in {"BUY", "SELL"} and row["fresh"]]
+    ready.sort(key=lambda item: item.get("score") or -1, reverse=True)
+    follow = None if not ready else {**ready[0], "headline": f"Follow {ready[0]['action']} {ready[0]['instrument_id']}"}
     feed = TAPE.summary()
     return {
         "manual": True,
@@ -285,7 +290,9 @@ def observer_board(db: Session) -> dict:
         "instruction": "You place every trade. This observer watches the public prices, runs the liquidity-sweep plan, and draws the signal. It never sends an order.",
         "feed_status": feed.get("status"),
         "feed_source": feed.get("source"),
-        "qualified": sum(1 for item in rows if item["action"] in {"BUY", "SELL"} and item["fresh"]),
+        "qualified": len(ready),
+        "follow": follow,
+        "ready": ready,
         "rows": rows,
     }
 
@@ -656,7 +663,7 @@ def rollback(db: Session, version: str) -> dict:
 
 
 def dashboard(db: Session, runtime: dict) -> dict:
-    scan = scanner(db)
+    board = observer_board(db)
     risk = _risk(db)
     kill = db.get(AppSetting, "kill_switch")
     upcoming = {
@@ -679,8 +686,11 @@ def dashboard(db: Session, runtime: dict) -> dict:
         "risk": risk,
         "kill_switch": False if kill is None else bool(kill.value.get("enabled")),
         "automated_execution": bool(runtime.get("automated_execution")),
-        "qualified": scan["qualified"],
-        "scanner_preview": scan["results"][:5],
+        "orders_sent": False,
+        "qualified": board["qualified"],
+        "follow": board["follow"],
+        "ready": board["ready"],
+        "instruction": board["instruction"],
         "macro": upcoming,
         "positioning": {"status": "unavailable", "reason": "CFTC COT and related positioning feeds are not configured.", "realtime": False},
         "order_book": {"status": "unavailable", "reason": "No order-book feed is connected."},

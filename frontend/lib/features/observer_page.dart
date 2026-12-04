@@ -17,6 +17,7 @@ class ObserverPage extends StatefulWidget {
 class _ObserverPageState extends State<ObserverPage> {
   String _instrument = 'XAUUSD';
   String _timeframe = 'M15';
+  bool _pinned = false;
   Map<String, dynamic>? _board;
   Map<String, dynamic>? _chart;
   String? _error;
@@ -39,9 +40,17 @@ class _ObserverPageState extends State<ObserverPage> {
   Future<void> _load() async {
     try {
       final board = await widget.api.getJson('/api/observer');
-      final chart = await widget.api.getJson('/api/observer/$_instrument?timeframe=$_timeframe');
+      var instrument = _instrument;
+      if (!_pinned) {
+        final follow = board['follow'];
+        if (follow is Map && follow['instrument_id'] is String) {
+          instrument = follow['instrument_id'] as String;
+        }
+      }
+      final chart = await widget.api.getJson('/api/observer/$instrument?timeframe=$_timeframe');
       if (!mounted) return;
       setState(() {
+        _instrument = instrument;
         _board = board;
         _chart = chart;
         _error = null;
@@ -62,13 +71,18 @@ class _ObserverPageState extends State<ObserverPage> {
       return const Center(child: CircularProgressIndicator());
     }
     final rows = ((_board?['rows'] as List?) ?? const []).whereType<Map>().toList();
+    final follow = (_board?['follow'] as Map?)?.cast<String, dynamic>();
     final decision = (_chart?['decision'] as Map?)?.cast<String, dynamic>() ?? const {};
     final quote = (_chart?['quote'] as Map?) ?? const {};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Panel(
-          child: Text(_board?['instruction']?.toString() ?? 'You place every trade. The observer draws the signal and does not send an order.'),
+          child: Text(
+            follow == null
+                ? 'No signal is ready to follow. A buy or sell is shown on the dashboard when the plan is complete and the public price is fresh. ${_board?['instruction'] ?? ''}'
+                : '${follow['headline']}. Entry ${pretty(follow['entry'])}, stop ${pretty(follow['stop'])}, TP1 ${pretty(follow['tp1'])}. ${_board?['instruction'] ?? ''}',
+          ),
         ),
         const SizedBox(height: 12),
         SizedBox(
@@ -83,7 +97,10 @@ class _ObserverPageState extends State<ObserverPage> {
               final selected = id == _instrument;
               return InkWell(
                 onTap: () {
-                  setState(() => _instrument = id);
+                  setState(() {
+                    _instrument = id;
+                    _pinned = true;
+                  });
                   _load();
                 },
                 child: Container(

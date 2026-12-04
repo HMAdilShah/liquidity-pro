@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../charts/chart_host.dart';
 import '../core/api_client.dart';
 import '../core/widgets.dart';
 
@@ -435,50 +438,129 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-class DashboardPage extends StatelessWidget {
+class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key, required this.api});
   final LiquidityApi api;
 
   @override
+  State<DashboardPage> createState() => _DashboardPageState();
+}
+
+class _DashboardPageState extends State<DashboardPage> {
+  Map<String, dynamic>? _data;
+  Map<String, dynamic>? _chart;
+  String? _error;
+  bool _loading = true;
+  Timer? _refresh;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _refresh = Timer.periodic(const Duration(seconds: 15), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _refresh?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final data = await widget.api.getJson('/api/dashboard');
+      final follow = data['follow'];
+      Map<String, dynamic>? chart;
+      if (follow is Map && follow['instrument_id'] != null) {
+        chart = await widget.api.getJson('/api/observer/${follow['instrument_id']}?timeframe=M15');
+      }
+      if (!mounted) return;
+      setState(() {
+        _data = data;
+        _chart = chart;
+        _error = null;
+        _loading = false;
+      });
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _loading = false;
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return RemoteView(
-      future: api.getJson('/api/dashboard'),
-      builder: (data) {
-        final feed = (data['data_feed'] as Map?) ?? const {};
-        final broker = (data['broker'] as Map?) ?? const {};
-        final account = (data['account'] as Map?) ?? const {};
-        return ListView(
-          children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+    if (_loading && _data == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    final data = _data ?? const {};
+    final follow = (data['follow'] as Map?)?.cast<String, dynamic>();
+    final ready = ((data['ready'] as List?) ?? const []).whereType<Map>().toList();
+    final feed = (data['data_feed'] as Map?) ?? const {};
+    final broker = (data['broker'] as Map?) ?? const {};
+    return ListView(
+      children: [
+        if (_error != null) Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(_error!)),
+        Panel(
+          child: follow == null
+              ? const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('No signal is ready to follow', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                    SizedBox(height: 8),
+                    Text('A buy or sell appears here when the liquidity-sweep plan is complete and the public price is still fresh. You place that order yourself.'),
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(follow['headline']?.toString() ?? 'Follow', style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 8),
+                    Text(follow['plan']?.toString() ?? ''),
+                    const SizedBox(height: 8),
+                    Text('Entry ${pretty(follow['entry'])}   Stop ${pretty(follow['stop'])}'),
+                    Text('TP1 ${pretty(follow['tp1'])}   TP2 ${pretty(follow['tp2'])}   TP3 ${pretty(follow['tp3'])}'),
+                    Text('R at TP1 ${pretty(follow['rr1'])}   Last ${pretty(follow['price'])} ${follow['vendor_symbol'] ?? ''}'),
+                    const SizedBox(height: 8),
+                    const Text('Orders sent: false. Follow these levels yourself.'),
+                  ],
+                ),
+        ),
+        if (follow != null && _chart != null) ...[
+          const SizedBox(height: 12),
+          SizedBox(height: 420, child: Panel(padding: EdgeInsets.zero, child: StrategyChart(key: ValueKey(follow['instrument_id']), payload: _chart!))),
+        ],
+        if (ready.length > 1) ...[
+          const SizedBox(height: 12),
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                StatusPill(label: broker['connected'] == true ? 'Broker connected' : 'Broker offline', tone: broker['connected'] == true ? 'ok' : 'muted'),
-                StatusPill(label: 'Data ${feed['status'] ?? 'unavailable'}', tone: feed['status'] == 'live' ? 'live' : 'sim'),
-                StatusPill(label: data['automated_execution'] == true ? 'Auto on' : 'Auto off', tone: data['automated_execution'] == true ? 'bad' : 'ok'),
-                StatusPill(label: data['kill_switch'] == true ? 'Kill switch on' : 'Kill switch off', tone: data['kill_switch'] == true ? 'bad' : 'muted'),
+                const Text('Also ready', style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 8),
+                for (final row in ready.skip(1))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text('${row['action']} ${row['instrument_id']}  entry ${pretty(row['entry'])}  stop ${pretty(row['stop'])}  TP1 ${pretty(row['tp1'])}'),
+                  ),
               ],
             ),
-            const SizedBox(height: 12),
-            Panel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Qualified setups: ${data['qualified'] ?? 0}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 8),
-                  Text(account['reason']?.toString() ?? 'Account snapshot unavailable.'),
-                  Text(feed['note']?.toString() ?? ''),
-                  Text(broker['reason']?.toString() ?? ''),
-                  const SizedBox(height: 8),
-                  Text((data['macro'] as Map?)?['reason']?.toString() ?? ''),
-                  Text((data['positioning'] as Map?)?['reason']?.toString() ?? ''),
-                  Text((data['order_book'] as Map?)?['reason']?.toString() ?? ''),
-                ],
-              ),
-            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            StatusPill(label: broker['connected'] == true ? 'Broker connected' : 'Broker offline', tone: broker['connected'] == true ? 'ok' : 'muted'),
+            StatusPill(label: 'Data ${feed['status'] ?? 'unavailable'}', tone: feed['status'] == 'live' ? 'live' : 'sim'),
+            StatusPill(label: data['automated_execution'] == true ? 'Auto on' : 'Auto off', tone: data['automated_execution'] == true ? 'bad' : 'ok'),
+            StatusPill(label: '${data['qualified'] ?? 0} ready', tone: (data['qualified'] ?? 0) == 0 ? 'muted' : 'buy'),
           ],
-        );
-      },
+        ),
+      ],
     );
   }
 }
