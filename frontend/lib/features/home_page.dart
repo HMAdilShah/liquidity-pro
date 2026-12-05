@@ -14,7 +14,7 @@ class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
     required this.api,
-    this.style = 'liquidity',
+    this.style = 'home',
     this.onStyle,
     this.enabled = const {'liquidity', 'price', 'swing', 'position'},
     this.weekendSession = true,
@@ -37,6 +37,8 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   static const Duration _readyWindow = Duration(minutes: 20);
   static const Duration _positionReadyWindow = Duration(days: 3);
+
+  bool get _isHome => widget.style == 'home' || widget.style == 'all';
   Map<String, dynamic>? _board;
   List<Map<String, dynamic>> _orders = const [];
   String? _openSymbol;
@@ -107,11 +109,20 @@ class _HomePageState extends State<HomePage> {
     pingAlertWorker();
     try {
       final trail = _trail ? '1' : '0';
-      final board = await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
       final orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+      final tradeRows = _rows(orders);
+      final board = _isHome
+          ? {
+              ...orders,
+              'style': 'home',
+              'style_label': 'Home',
+              'title': 'Home',
+              'instruction': 'Home lists every ready trade from the desks you leave on, across the watched Exness-listed symbols. Highest win rate first. You place every order. Nothing is sent.',
+              'rows': tradeRows,
+            }
+          : await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
       final rows = _rows(board);
       final sessionRows = rows.where(_sessionAllows).toList();
-      final tradeRows = _rows(orders);
       _noticeReady(tradeRows);
       _dropExpired(tradeRows);
       final readyRows = _readyRowsFrom(tradeRows);
@@ -187,13 +198,23 @@ class _HomePageState extends State<HomePage> {
       _backtestError = null;
     });
     try {
+      var backtestStyle = widget.style;
+      if (_isHome) {
+        backtestStyle = 'liquidity';
+        for (final row in _readyRows()) {
+          if (row['instrument_id']?.toString() == id) {
+            backtestStyle = row['style']?.toString() ?? 'liquidity';
+            break;
+          }
+        }
+      }
       final result = await widget.api.postJson('/api/backtests', {
         'instrument_id': id,
-        'timeframe': 'M15',
+        'timeframe': backtestStyle == 'position' ? 'D1' : 'M15',
         'spread': 0,
         'slippage': 0,
         'trail': _trail,
-        'style': widget.style,
+        'style': backtestStyle,
       });
       if (!mounted) return;
       setState(() => _backtest = result);
@@ -352,6 +373,10 @@ class _HomePageState extends State<HomePage> {
 
   bool _showInList(Map<String, dynamic> row) {
     if (!_deskEnabled(row)) return false;
+    if (!_isHome) {
+      final style = row['style']?.toString() ?? 'liquidity';
+      if (style != widget.style) return false;
+    }
     if (!_sessionAllows(row)) return false;
     if (_clearedIds.contains(_tradeId(row))) return false;
     if ((_todoStatus[_tradeId(row)] ?? 'open') != 'open') return false;
@@ -428,7 +453,7 @@ class _HomePageState extends State<HomePage> {
     final id = row['instrument_id']?.toString();
     final style = row['style']?.toString();
     _openSymbol = id;
-    if (style != null && style != widget.style && widget.onStyle != null) {
+    if (!_isHome && style != null && style != widget.style && widget.onStyle != null) {
       widget.onStyle!(style);
       return;
     }
@@ -804,15 +829,21 @@ class _HomePageState extends State<HomePage> {
       }
     }
     final since = _clearedAt == null ? null : _pktLabel(_clearedAt!);
-    final scope = _isWeekendPkt
-        ? widget.weekendSession
-            ? 'Weekend session: XAUUSD247, BTCUSD, and ETHUSD across all enabled desks.'
-            : 'Weekend session is off. Turn it on in Settings to watch XAUUSD247, BTCUSD, and ETHUSD.'
-        : 'All enabled desks and supported symbols are combined.';
+    final scope = _isHome
+        ? (_isWeekendPkt
+            ? widget.weekendSession
+                ? 'Home · weekend session: XAUUSD247, BTCUSD, and ETHUSD across every enabled desk.'
+                : 'Home · weekend session is off. Turn it on in Settings to watch XAUUSD247, BTCUSD, and ETHUSD.'
+            : 'Home · every enabled desk across the watched Exness-listed symbols.')
+        : (_isWeekendPkt
+            ? widget.weekendSession
+                ? 'This desk only · weekend session: XAUUSD247, BTCUSD, and ETHUSD.'
+                : 'This desk only · weekend session is off.'
+            : 'This desk only · open Home to see every enabled strategy together.');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Ready to place · ${available.length}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+        Text(_isHome ? 'Home · Ready to place · ${available.length}' : 'Ready to place · ${available.length}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
         const SizedBox(height: 4),
         Text('$scope ${since == null ? '' : 'Cleared at $since. '}Highest win rate first, then newest. Invalid trades leave automatically.'),
         const SizedBox(height: 8),
@@ -820,6 +851,7 @@ class _HomePageState extends State<HomePage> {
           spacing: 6,
           runSpacing: 6,
           children: [
+            if (_isHome) const StatusPill(label: 'HOME · ALL DESKS', tone: 'live'),
             if (widget.enabled.contains('liquidity')) const StatusPill(label: 'LIQUIDITY ON', tone: 'live'),
             if (widget.enabled.contains('price')) const StatusPill(label: 'PRICE ACTION ON', tone: 'live'),
             if (widget.enabled.contains('swing')) const StatusPill(label: 'SWING ON', tone: 'live'),
@@ -867,6 +899,7 @@ class _HomePageState extends State<HomePage> {
       final id = row['id']?.toString() ?? _tradeId(row);
       if (readyIds.contains(id)) return false;
       if (!_deskEnabled(row)) return false;
+      if (!_isHome && (row['style']?.toString() ?? 'liquidity') != widget.style) return false;
       return true;
     }).toList();
     return ExpansionTile(

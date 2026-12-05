@@ -20,7 +20,7 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  String _style = 'liquidity';
+  String _style = 'home';
   final Map<String, bool> _enabled = {
     'liquidity': true,
     'price': true,
@@ -39,12 +39,16 @@ class _HomeShellState extends State<HomeShell> {
     ('calm', 'Calm', 'A quiet pair of tones'),
   ];
 
-  static const _desks = [
+  static const _homeDesk = ('home', 'Home', 'All enabled desks and symbols');
+
+  static const _strategyDesks = <(String, String, String)>[
     ('liquidity', 'Liquidity', 'Sweep and reclaim'),
     ('price', 'Price action', 'Engulfing after a push'),
     ('swing', 'Swing trades', 'Pullback to the trend swing'),
     ('position', 'Position trades', '3–6 month EMA20 hold'),
   ];
+
+  List<(String, String, String)> get _desks => [_homeDesk, ..._strategyDesks];
 
   @override
   void initState() {
@@ -72,7 +76,7 @@ class _HomeShellState extends State<HomeShell> {
       return;
     }
     setState(() {
-      for (final desk in _desks) {
+      for (final desk in _strategyDesks) {
         final value = decoded[desk.$1];
         if (value is bool) _enabled[desk.$1] = value;
       }
@@ -83,12 +87,7 @@ class _HomeShellState extends State<HomeShell> {
     setState(() {
       _enabled[id] = value;
       if (!value && _style == id) {
-        for (final desk in _desks) {
-          if (_enabled[desk.$1] == true) {
-            _style = desk.$1;
-            break;
-          }
-        }
+        _style = 'home';
       }
     });
     final prefs = await SharedPreferences.getInstance();
@@ -121,7 +120,7 @@ class _HomeShellState extends State<HomeShell> {
     final api = LiquidityApi(widget.baseUrl);
     return Scaffold(
       appBar: AppBar(
-        title: Text(_desks.firstWhere((desk) => desk.$1 == _style).$2),
+        title: Text(_desks.firstWhere((desk) => desk.$1 == _style, orElse: () => _homeDesk).$2),
         actions: const [
           Padding(
             padding: EdgeInsets.only(right: 16),
@@ -182,7 +181,7 @@ class _HomeShellState extends State<HomeShell> {
             spacing: 4,
             runSpacing: 0,
             children: [
-              for (final desk in _desks)
+              for (final desk in _strategyDesks)
                 SizedBox(width: (MediaQuery.sizeOf(context).width - 36) / 2, child: _deskSwitch(desk.$1, desk.$2, compact: true)),
             ],
           ),
@@ -206,9 +205,9 @@ class _HomeShellState extends State<HomeShell> {
           const SizedBox(height: 16),
           const Text('Settings', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 4),
-          const Text('Turn a desk off and its trades stop.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+          const Text('Turn a desk off and its trades stop. Home still lists every desk that stays on.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
           const SizedBox(height: 8),
-          for (final desk in _desks) _deskSwitch(desk.$1, desk.$2),
+          for (final desk in _strategyDesks) _deskSwitch(desk.$1, desk.$2),
           _weekendSwitch(),
           _chartSwitch(),
           _soundPicker(),
