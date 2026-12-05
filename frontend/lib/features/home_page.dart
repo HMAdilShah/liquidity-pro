@@ -67,12 +67,13 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _alertPermission = alertPermission();
     configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
+    pingAlertWorker();
     _loadTodo().then((_) {
       if (mounted) _load();
     });
-    // 8s desk + alert cadence — server board cache absorbs Yahoo fan-out.
+    // Desk board every 8s; alert worker every 4s so ready trades siren on time.
     _refresh = Timer.periodic(const Duration(seconds: 8), (_) => _load());
-    _alertPing = Timer.periodic(const Duration(seconds: 8), (_) => pingAlertWorker());
+    _alertPing = Timer.periodic(const Duration(seconds: 4), (_) => pingAlertWorker());
   }
 
   @override
