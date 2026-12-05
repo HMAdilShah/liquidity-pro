@@ -9,7 +9,13 @@ self.addEventListener("activate", (event) => {
 });
 
 // Chrome requires a fetch handler for the page to be installable as an app.
+// Never fall back to a cached HTML shell for /api — that surfaces as "prices not loading".
 self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (url.pathname.startsWith("/api/")) {
+    event.respondWith(fetch(event.request));
+    return;
+  }
   event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
 });
 
@@ -119,6 +125,26 @@ self.addEventListener("periodicsync", (event) => {
   if (event.tag === "signal-check") event.waitUntil(checkSignals());
 });
 
+let checking = false;
+let checkQueued = false;
+
+async function runCheckSignals() {
+  if (checking) {
+    checkQueued = true;
+    return;
+  }
+  checking = true;
+  try {
+    await checkSignals();
+  } finally {
+    checking = false;
+    if (checkQueued) {
+      checkQueued = false;
+      await runCheckSignals();
+    }
+  }
+}
+
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "configure") {
     event.waitUntil((async () => {
@@ -128,11 +154,11 @@ self.addEventListener("message", (event) => {
         weekendSession: Boolean(event.data.weekendSession),
         sound: event.data.sound || "siren",
       });
-      await checkSignals();
+      // Config only — signal checks are driven by ping / periodic sync so desk loads stay free.
     })());
     return;
   }
-  if (event.data && event.data.type === "check") event.waitUntil(checkSignals());
+  if (event.data && event.data.type === "check") event.waitUntil(runCheckSignals());
 });
 
 self.addEventListener("notificationclick", (event) => {

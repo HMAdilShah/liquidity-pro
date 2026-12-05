@@ -25,12 +25,13 @@ class LiquidityApi {
     return Uri.parse('$root$path');
   }
 
-  Future<Map<String, dynamic>> getJson(String path) async {
+  Future<Map<String, dynamic>> getJson(String path, {Duration timeout = const Duration(seconds: 75)}) async {
     final uri = _uri(path);
     try {
-      return _decode(await http.get(uri).timeout(const Duration(seconds: 30)));
+      return _decode(await http.get(uri).timeout(timeout), uri);
+    } on ApiException {
+      rethrow;
     } catch (error) {
-      if (error is ApiException) rethrow;
       throw ApiException('The workstation could not reach $uri.');
     }
   }
@@ -41,10 +42,12 @@ class LiquidityApi {
       return _decode(
         await http
             .post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(body ?? {}))
-            .timeout(const Duration(seconds: 60)),
+            .timeout(const Duration(seconds: 90)),
+        uri,
       );
+    } on ApiException {
+      rethrow;
     } catch (error) {
-      if (error is ApiException) rethrow;
       throw ApiException('The workstation could not reach $uri.');
     }
   }
@@ -53,16 +56,32 @@ class LiquidityApi {
     final uri = _uri(path);
     try {
       return _decode(
-        await http.put(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(body)).timeout(const Duration(seconds: 30)),
+        await http.put(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(body)).timeout(const Duration(seconds: 45)),
+        uri,
       );
+    } on ApiException {
+      rethrow;
     } catch (error) {
-      if (error is ApiException) rethrow;
       throw ApiException('The workstation could not reach $uri.');
     }
   }
 
-  Map<String, dynamic> _decode(http.Response response) {
-    final decoded = response.body.isEmpty ? <String, dynamic>{} : jsonDecode(response.body);
+  Map<String, dynamic> _decode(http.Response response, Uri uri) {
+    final raw = response.body;
+    final trimmed = raw.trimLeft();
+    if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html') || trimmed.startsWith('<HTML')) {
+      throw ApiException(
+        response.statusCode == 401 || response.statusCode == 403
+            ? 'Sign in again to open LiquidityPro, then reload this desk.'
+            : 'The API returned a web page instead of prices for $uri. Reload and stay signed in.',
+      );
+    }
+    dynamic decoded;
+    try {
+      decoded = raw.isEmpty ? <String, dynamic>{} : jsonDecode(raw);
+    } catch (_) {
+      throw ApiException('The backend returned a non-JSON response for $uri (HTTP ${response.statusCode}).');
+    }
     if (response.statusCode >= 400) {
       final detail = decoded is Map ? decoded['detail'] : null;
       throw ApiException(detail?.toString() ?? 'The backend returned HTTP ${response.statusCode}.');

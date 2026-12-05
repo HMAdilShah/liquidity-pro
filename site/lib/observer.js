@@ -56,15 +56,51 @@ const HEADERS = { "cache-control": "no-store" };
 
 const RATE_BUCKETS = new Map();
 const RATE_LIMITS = {
-  alerts: { limit: 6, windowMs: 60_000 },
-  observer_all: { limit: 10, windowMs: 60_000 },
-  observer: { limit: 30, windowMs: 60_000 },
-  dashboard: { limit: 12, windowMs: 60_000 },
-  scanner: { limit: 12, windowMs: 60_000 },
-  backtests: { limit: 4, windowMs: 60_000 },
-  charts: { limit: 40, windowMs: 60_000 },
-  default: { limit: 60, windowMs: 60_000 },
+  // Sized for an 8s UI poll plus occasional alert checks on one signed-in desk.
+  alerts: { limit: 40, windowMs: 60_000 },
+  observer_all: { limit: 45, windowMs: 60_000 },
+  observer: { limit: 90, windowMs: 60_000 },
+  dashboard: { limit: 40, windowMs: 60_000 },
+  scanner: { limit: 40, windowMs: 60_000 },
+  backtests: { limit: 12, windowMs: 60_000 },
+  charts: { limit: 120, windowMs: 60_000 },
+  default: { limit: 120, windowMs: 60_000 },
 };
+
+const RESPONSE_CACHE = new Map();
+const RESPONSE_TTL_MS = {
+  orderBoard: 12_000,
+  board: 12_000,
+  alerts: 12_000,
+  dashboard: 12_000,
+  scanner: 12_000,
+};
+
+function cachedResponse(key, ttlMs, builder) {
+  const hit = RESPONSE_CACHE.get(key);
+  if (hit) {
+    if (hit.value) return hit.value;
+    if (Date.now() - hit.at < ttlMs) return hit.pending;
+  }
+  const pending = Promise.resolve()
+    .then(builder)
+    .then((value) => {
+      RESPONSE_CACHE.set(key, { at: Date.now(), value: Promise.resolve(value), pending: null });
+      return value;
+    })
+    .catch((error) => {
+      RESPONSE_CACHE.delete(key);
+      throw error;
+    });
+  RESPONSE_CACHE.set(key, { at: Date.now(), value: null, pending });
+  if (RESPONSE_CACHE.size > 80) {
+    const cutoff = Date.now() - 5 * 60_000;
+    for (const [entryKey, entry] of RESPONSE_CACHE) {
+      if (entry.at < cutoff) RESPONSE_CACHE.delete(entryKey);
+    }
+  }
+  return pending;
+}
 
 function clientKey(request) {
   const headers = request.headers;
@@ -124,18 +160,18 @@ export async function handle(request) {
     if (requested === "all" && api[0] === "observer" && !api[1]) {
       const limited = rateLimited("observer_all", request);
       if (limited) return limited;
-      return json(await orderBoard(trail));
+      return json(await cachedResponse(`orderBoard:${trail}`, RESPONSE_TTL_MS.orderBoard, () => orderBoard(trail)));
     }
     const style = deskStyle(requested);
     if (api[0] === "dashboard") {
       const limited = rateLimited("dashboard", request);
       if (limited) return limited;
-      return json(await dashboard(trail));
+      return json(await cachedResponse(`dashboard:${trail}`, RESPONSE_TTL_MS.dashboard, () => dashboard(trail)));
     }
     if (api[0] === "alerts") {
       const limited = rateLimited("alerts", request);
       if (limited) return limited;
-      return json(await alerts(trail));
+      return json(await cachedResponse(`alerts:${trail}`, RESPONSE_TTL_MS.alerts, () => alerts(trail)));
     }
     if (api[0] === "observer" && api[1]) {
       const limited = rateLimited("charts", request);
@@ -145,7 +181,7 @@ export async function handle(request) {
     if (api[0] === "observer") {
       const limited = rateLimited("observer", request);
       if (limited) return limited;
-      return json(await board(trail, style));
+      return json(await cachedResponse(`board:${style}:${trail}`, RESPONSE_TTL_MS.board, () => board(trail, style)));
     }
     if (api[0] === "charts" && api[1]) {
       const limited = rateLimited("charts", request);
@@ -155,7 +191,7 @@ export async function handle(request) {
     if (api[0] === "scanner") {
       const limited = rateLimited("scanner", request);
       if (limited) return limited;
-      return json(await scanner());
+      return json(await cachedResponse("scanner", RESPONSE_TTL_MS.scanner, () => scanner()));
     }
     if (request.method === "POST" && api[0] === "backtests") {
       const limited = rateLimited("backtests", request);
@@ -217,7 +253,7 @@ function candleCloseOffsetMs(style) {
 
 async function board(trail = true, style = "liquidity") {
   const ids = Object.keys(FEEDS);
-  const rows = await mapPool(ids, 6, (id) => rowFor(id, trail, style));
+  const rows = (await mapPool(ids, 6, (id) => rowFor(id, trail, style))).filter(Boolean);
   const pin = ["XAUUSD", "XAUUSD247", "XAGUSD", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY", "USOIL", "US30", "USTEC", "US500"];
   const pinRank = (id) => {
     const index = pin.indexOf(id);
@@ -249,7 +285,10 @@ async function board(trail = true, style = "liquidity") {
 
 async function orderBoard(trail = true) {
   const ids = Object.keys(FEEDS);
-  const loaded = await mapPool(ids, 6, async (id) => ({ id, ...(await load(id)) }));
+  const loaded = (await mapPool(ids, 6, async (id) => {
+    const source = await load(id);
+    return { id, ...source };
+  })).filter(Boolean);
   const trades = [];
   const buckets = {
     liquidity: emptyScore(),
@@ -257,16 +296,24 @@ async function orderBoard(trail = true) {
     swing: emptyScore(),
     position: emptyScore(),
   };
-  const dailyLoaded = await mapPool(ids, 4, async (id) => ({ id, ...(await loadDaily(id)) }));
+  const dailyLoaded = (await mapPool(ids, 4, async (id) => {
+    const source = await loadDaily(id);
+    return { id, ...source };
+  })).filter(Boolean);
   const dailyById = new Map(dailyLoaded.map((item) => [item.id, item]));
   for (const item of loaded) {
     for (const style of DESK_STYLES) {
-      const source = isPosition(style) ? dailyById.get(item.id) || item : item;
-      const row = rowFromLoaded(item.id, source, trail, style);
-      foldScore(buckets[style], row);
-      delete row.moves;
-      const update = row.manage_stage === "aim_be" || row.manage_stage === "aim_tp3";
-      if (row.order_valid || update) trades.push(row);
+      try {
+        const source = isPosition(style) ? dailyById.get(item.id) || item : item;
+        if (!source || !Array.isArray(source.bars)) continue;
+        const row = rowFromLoaded(item.id, source, trail, style);
+        foldScore(buckets[style], row);
+        delete row.moves;
+        const update = row.manage_stage === "aim_be" || row.manage_stage === "aim_tp3";
+        if (row.order_valid || update) trades.push(row);
+      } catch (_) {
+        // Keep the rest of the board when one symbol/style fails.
+      }
     }
   }
   trades.sort((a, b) => (b.win_rate ?? -1) - (a.win_rate ?? -1) || String(a.instrument_id).localeCompare(String(b.instrument_id)));
@@ -355,14 +402,15 @@ async function dashboard(trail = true) {
 }
 
 async function alerts(trail = true) {
+  // One shared order board covers every desk; do not re-fetch Yahoo four times.
+  const view = await cachedResponse(`orderBoard:${trail}`, RESPONSE_TTL_MS.orderBoard, () => orderBoard(trail));
   const notices = [];
-  for (const style of DESK_STYLES) {
-    const view = await board(trail, style);
-    for (const row of view.rows) {
-      const setup = Date.parse(row.setup_time || row.candle_time || "");
-      const tooLate = Number.isFinite(setup) && Date.now() - (setup + candleCloseOffsetMs(style)) > readyHorizonMs(style);
-      if ((row.action !== "BUY" && row.action !== "SELL") || !row.fresh || !row.order_valid || tooLate) continue;
-      notices.push({
+  for (const row of view.rows || []) {
+    const style = deskStyle(row.style);
+    const setup = Date.parse(row.setup_time || row.candle_time || "");
+    const tooLate = Number.isFinite(setup) && Date.now() - (setup + candleCloseOffsetMs(style)) > readyHorizonMs(style);
+    if ((row.action !== "BUY" && row.action !== "SELL") || !row.fresh || !row.order_valid || tooLate) continue;
+    notices.push({
       id: `${style}:${row.instrument_id}:${row.action}:${row.setup_time || row.candle_time}`,
       style,
       desk: DESK[style].label,
@@ -381,8 +429,7 @@ async function alerts(trail = true) {
       signal_label: row.candle_label,
       data_status: row.data_status,
       created_at: row.candle_time,
-      });
-    }
+    });
   }
   return { alerts: notices };
 }
@@ -526,17 +573,49 @@ async function scanner() {
 async function fetchYahooVendor(vendor, interval, range, bucketSeconds, cacheKey, ttlMs) {
   const cached = cache.get(cacheKey);
   if (cached && Date.now() - cached.at < ttlMs) return cached.value;
-  const response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=${interval}&range=${range}`, {
-    headers: { "user-agent": "LiquidityPro/0.1" },
-  });
-  if (!response.ok) {
-    const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
+  // Serve a slightly stale quote rather than failing the whole desk when Yahoo is slow.
+  if (cached && Date.now() - cached.at < ttlMs * 6) {
+    fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs).catch(() => {});
+    return cached.value;
+  }
+  return fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs);
+}
+
+async function fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs) {
+  const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
+  let response;
+  try {
+    response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=${interval}&range=${range}`, {
+      headers: { "user-agent": "LiquidityPro/0.1" },
+      signal: AbortSignal.timeout(12_000),
+    });
+  } catch (_) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached.value;
     cache.set(cacheKey, { at: Date.now(), value: empty });
     return empty;
   }
-  const payload = await response.json();
+  if (!response.ok) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached.value;
+    cache.set(cacheKey, { at: Date.now(), value: empty });
+    return empty;
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch (_) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached.value;
+    cache.set(cacheKey, { at: Date.now(), value: empty });
+    return empty;
+  }
   const result = payload.chart && payload.chart.result && payload.chart.result[0];
-  if (!result || !result.timestamp) return { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
+  if (!result || !result.timestamp) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached.value;
+    return empty;
+  }
   const quote = (result.indicators.quote && result.indicators.quote[0]) || {};
   const raw = [];
   result.timestamp.forEach((stamp, index) => {
@@ -1178,7 +1257,11 @@ async function mapPool(items, limit, fn) {
     while (cursor < items.length) {
       const index = cursor;
       cursor += 1;
-      out[index] = await fn(items[index]);
+      try {
+        out[index] = await fn(items[index]);
+      } catch (_) {
+        out[index] = null;
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));

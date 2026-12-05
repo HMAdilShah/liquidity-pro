@@ -59,6 +59,8 @@ class _HomePageState extends State<HomePage> {
   final Set<String> _clearedIds = {};
   List<Map<String, dynamic>> _history = const [];
   Timer? _refresh;
+  Timer? _alertPing;
+  int _loadGen = 0;
 
   @override
   void initState() {
@@ -68,13 +70,19 @@ class _HomePageState extends State<HomePage> {
     _loadTodo().then((_) {
       if (mounted) _load();
     });
-    _refresh = Timer.periodic(const Duration(seconds: 8), (_) => _load());
+    _refresh = Timer.periodic(const Duration(seconds: 12), (_) => _load());
+    // Alert worker is separate from desk refresh so it cannot starve Yahoo/API.
+    _alertPing = Timer.periodic(const Duration(seconds: 45), (_) => pingAlertWorker());
   }
 
   @override
   void didUpdateWidget(HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
+    if (oldWidget.enabled != widget.enabled ||
+        oldWidget.weekendSession != widget.weekendSession ||
+        oldWidget.alertSound != widget.alertSound) {
+      configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
+    }
     if (oldWidget.weekendSession != widget.weekendSession) {
       _selected = null;
       _chart = null;
@@ -101,26 +109,46 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _refresh?.cancel();
+    _alertPing?.cancel();
     super.dispose();
   }
 
   Future<void> _load() async {
-    configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
-    pingAlertWorker();
+    final gen = ++_loadGen;
     try {
       final trail = _trail ? '1' : '0';
-      final orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+      late final Map<String, dynamic> board;
+      Map<String, dynamic> orders;
+      if (_isHome) {
+        orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+        if (!mounted || gen != _loadGen) return;
+        final tradeRows = _rows(orders);
+        board = {
+          ...orders,
+          'style': 'home',
+          'style_label': 'Home',
+          'title': 'Home',
+          'instruction':
+              'Home lists every ready trade from the desks you leave on, across the watched Exness-listed symbols. Highest win rate first. You place every order. Nothing is sent.',
+          'rows': tradeRows,
+        };
+      } else {
+        // Desk board is the critical path; Home's all-desk feed must not block Liquidity/Price/Swing/Position.
+        board = await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
+        if (!mounted || gen != _loadGen) return;
+        try {
+          orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+        } on ApiException {
+          orders = _comparison ??
+              {
+                'rows': _rows(board),
+                'trades': _rows(board),
+                'strategies': const [],
+              };
+        }
+        if (!mounted || gen != _loadGen) return;
+      }
       final tradeRows = _rows(orders);
-      final board = _isHome
-          ? {
-              ...orders,
-              'style': 'home',
-              'style_label': 'Home',
-              'title': 'Home',
-              'instruction': 'Home lists every ready trade from the desks you leave on, across the watched Exness-listed symbols. Highest win rate first. You place every order. Nothing is sent.',
-              'rows': tradeRows,
-            }
-          : await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
       final rows = _rows(board);
       final sessionRows = rows.where(_sessionAllows).toList();
       _noticeReady(tradeRows);
@@ -134,6 +162,15 @@ class _HomePageState extends State<HomePage> {
         }
       }
       chartTrade ??= readyRows.isEmpty ? null : readyRows.first;
+      if (!_isHome && chartTrade != null && chartTrade['style']?.toString() != widget.style) {
+        chartTrade = null;
+        for (final row in readyRows) {
+          if (row['style']?.toString() == widget.style) {
+            chartTrade = row;
+            break;
+          }
+        }
+      }
       await _archiveSignals(tradeRows, readyRows);
       final selectedIsInSession = sessionRows.any((row) => row['instrument_id']?.toString() == _selected);
       final follow = _eligibleRow(board['follow']);
@@ -144,24 +181,30 @@ class _HomePageState extends State<HomePage> {
           drawn?['instrument_id']?.toString() ??
           (sessionRows.isEmpty ? null : sessionRows.first['instrument_id']?.toString());
       Map<String, dynamic>? chart;
-      if (widget.chartVisible && chartTrade != null) {
-        final chartStyle = chartTrade['style']?.toString() ?? widget.style;
+      if (widget.chartVisible && preferred != null) {
+        final chartStyle = chartTrade?['style']?.toString() ?? widget.style;
         final timeframe = chartStyle == 'position' ? 'D1' : 'M15';
-        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle');
-        final rawDecision = (chart['decision'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
-        chart['decision'] = {
-          ...rawDecision,
-          'action': chartTrade['action'],
-          'entry': chartTrade['entry'],
-          'stop': chartTrade['original_stop'] ?? chartTrade['stop'],
-          'tp1': chartTrade['tp1'],
-          'tp2': chartTrade['tp2'],
-          'tp3': chartTrade['tp3'],
-          'order_valid': true,
-        };
-        chart['ticket_style'] = chartTrade['style_label'];
+        try {
+          chart = await widget.api.getJson('/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle');
+          if (chartTrade != null) {
+            final rawDecision = (chart['decision'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+            chart['decision'] = {
+              ...rawDecision,
+              'action': chartTrade['action'],
+              'entry': chartTrade['entry'],
+              'stop': chartTrade['original_stop'] ?? chartTrade['stop'],
+              'tp1': chartTrade['tp1'],
+              'tp2': chartTrade['tp2'],
+              'tp3': chartTrade['tp3'],
+              'order_valid': true,
+            };
+            chart['ticket_style'] = chartTrade['style_label'];
+          }
+        } on ApiException {
+          chart = _chart;
+        }
       }
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
         _board = board;
         _orders = tradeRows;
@@ -173,10 +216,16 @@ class _HomePageState extends State<HomePage> {
         _alertPermission = alertPermission();
       });
     } on ApiException catch (error) {
-      if (!mounted) return;
+      if (!mounted || gen != _loadGen) return;
       setState(() {
-        _error = error.message;
-        _loading = false;
+        // Keep the last good board visible when a refresh fails.
+        if (_board != null) {
+          _error = null;
+          _loading = false;
+        } else {
+          _error = error.message;
+          _loading = false;
+        }
       });
     }
   }
