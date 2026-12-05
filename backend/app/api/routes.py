@@ -261,15 +261,15 @@ process.stdout.write(await res.text());
 def get_observer(style: str = "liquidity", trail: str = "1", db: Session = Depends(get_db)) -> dict:
     if style == "all":
         return _js_desk(f"/api/observer?style=all&trail={trail}")
-    if style in {"price", "swing"}:
+    if style in {"price", "swing", "position"}:
         return _js_desk(f"/api/observer?style={style}&trail={trail}")
     return observer_board(db)
 
 
 @router.get("/observer/{instrument_id}")
 def get_observer_chart(instrument_id: str, timeframe: str = "M15", style: str = "liquidity", trail: str = "1", db: Session = Depends(get_db)) -> dict:
-    if style in {"price", "swing"}:
-        safe_timeframe = timeframe if timeframe in {"M15", "H1", "H4"} else "M15"
+    if style in {"price", "swing", "position"}:
+        safe_timeframe = "D1" if style == "position" else (timeframe if timeframe in {"M15", "H1", "H4"} else "M15")
         return _js_desk(f"/api/observer/{instrument_id}?timeframe={safe_timeframe}&style={style}&trail={trail}")
     try:
         return observer_chart(db, instrument_id, timeframe)
@@ -294,8 +294,8 @@ def get_scanner(db: Session = Depends(get_db)) -> dict:
 
 @router.post("/backtests")
 def post_backtest(body: BacktestBody, db: Session = Depends(get_db)) -> dict:
-    if body.style in {"price", "swing"}:
-        return _js_desk("/api/backtests", "POST", {"instrument_id": body.instrument_id, "timeframe": body.timeframe, "spread": 0, "slippage": 0, "trail": body.trail, "style": body.style})
+    if body.style in {"price", "swing", "position"}:
+        return _js_desk("/api/backtests", "POST", {"instrument_id": body.instrument_id, "timeframe": "D1" if body.style == "position" else body.timeframe, "spread": 0, "slippage": 0, "trail": body.trail, "style": body.style})
     try:
         return run_research_backtest(db, body.instrument_id, body.timeframe, body.spread, body.slippage)
     except KeyError:

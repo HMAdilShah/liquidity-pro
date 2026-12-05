@@ -72,4 +72,4 @@ Automated execution stays off after every restart. Arm it only from the API `POS
 
 ## Docs
 
-See `docs/` for architecture, the strategy rules, backtest assumptions, execution safety, data sources, and the user guide.
+See `docs/` for architecture, the strategy rules (including position holding), backtest assumptions, execution safety, data sources, and the user guide.

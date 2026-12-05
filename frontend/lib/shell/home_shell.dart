@@ -21,12 +21,13 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  static const _apkVersion = '1.0.1';
+  static const _apkVersion = '1.0.2';
   String _style = 'liquidity';
   final Map<String, bool> _enabled = {
     'liquidity': true,
     'price': true,
     'swing': true,
+    'position': true,
   };
   bool _weekendSession = true;
   bool _chartVisible = true;
@@ -44,6 +45,7 @@ class _HomeShellState extends State<HomeShell> {
     ('liquidity', 'Liquidity', 'Sweep and reclaim'),
     ('price', 'Price action', 'Engulfing after a push'),
     ('swing', 'Swing trades', 'Pullback to the trend swing'),
+    ('position', 'Position trades', '3–6 month EMA20 hold'),
   ];
 
   @override
@@ -172,12 +174,18 @@ class _HomeShellState extends State<HomeShell> {
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
         child: Column(
         children: [
-          Row(children: tiles.map((tile) => Expanded(child: tile)).toList()),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: tiles.map((tile) => SizedBox(width: (MediaQuery.sizeOf(context).width - 36) / 2, child: tile)).toList(),
+          ),
           const SizedBox(height: 8),
-          Row(
+          Wrap(
+            spacing: 4,
+            runSpacing: 0,
             children: [
               for (final desk in _desks)
-                Expanded(child: _deskSwitch(desk.$1, desk.$2, compact: true)),
+                SizedBox(width: (MediaQuery.sizeOf(context).width - 36) / 2, child: _deskSwitch(desk.$1, desk.$2, compact: true)),
             ],
           ),
           _weekendSwitch(compact: true),
@@ -305,6 +313,7 @@ class _HomeShellState extends State<HomeShell> {
         ? switch (id) {
             'price' => 'Price',
             'swing' => 'Swing',
+            'position' => 'Position',
             _ => 'Liquidity',
           }
         : title;

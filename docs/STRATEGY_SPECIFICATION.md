@@ -33,3 +33,7 @@ When another untouched pool sits beyond the swept level within `intermediate_poo
 ## No trade
 
 `NO_TRADE` and `WAITING_FOR_CONFIRMATION` are normal outputs. The scanner does not rank an unqualified row as a trade.
+
+## Position holding desk
+
+See `docs/POSITION_HOLDING.md`. Daily EMA20 pullback in an EMA50/EMA200 trend, ATR structure stop, targets at 1R / 2R / 4R for multi-month holds. Manual only.

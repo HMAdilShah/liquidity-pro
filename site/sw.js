@@ -58,7 +58,10 @@ function isReadyNow(alert, config) {
     if (!["XAUUSD247", "BTCUSD", "ETHUSD"].includes(alert.instrument_id)) return false;
   }
   const setup = Date.parse(alert.appeared_at || "");
-  if (Number.isFinite(setup) && Date.now() - (setup + 15 * 60 * 1000) > 20 * 60 * 1000) return false;
+  const position = alert.style === "position";
+  const closeMs = position ? 24 * 60 * 60 * 1000 : 15 * 60 * 1000;
+  const readyMs = position ? 3 * 24 * 60 * 60 * 1000 : 20 * 60 * 1000;
+  if (Number.isFinite(setup) && Date.now() - (setup + closeMs) > readyMs) return false;
   return alert.action === "BUY" || alert.action === "SELL";
 }
 
@@ -69,7 +72,7 @@ async function checkSignals() {
   const alerts = data.alerts || [];
   const db = await openStore();
   const config = (await read(db, "meta", "config")) || {
-    enabled: ["liquidity", "price", "swing"],
+    enabled: ["liquidity", "price", "swing", "position"],
     weekendSession: true,
   };
   const visible = alerts.filter((alert) => isReadyNow(alert, config));

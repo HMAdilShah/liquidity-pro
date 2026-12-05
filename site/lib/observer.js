@@ -87,8 +87,10 @@ function isWeekend() {
 }
 
 function deskStyle(value) {
-  return value === "price" || value === "swing" ? value : "liquidity";
+  return value === "price" || value === "swing" || value === "position" ? value : "liquidity";
 }
+
+const DESK_STYLES = ["liquidity", "price", "swing", "position"];
 
 const DESK = {
   liquidity: {
@@ -103,7 +105,23 @@ const DESK = {
     label: "Swing trades",
     instruction: "You place every trade. This desk follows a pullback to the last swing in the direction of the trend. The stop sits beyond that swing. Nothing is sent to a broker.",
   },
+  position: {
+    label: "Position trades",
+    instruction: "You place every trade. This desk holds for about 3–6 months on the daily chart: EMA50/EMA200 trend filter, pullback to EMA20, structure stop from ATR, then TP1 at 1R, TP2 at 2R, and TP3 at 4R. Nothing is sent to a broker.",
+  },
 };
+
+function isPosition(style) {
+  return style === "position";
+}
+
+function readyHorizonMs(style) {
+  return isPosition(style) ? 3 * 24 * 60 * 60 * 1000 : 20 * 60 * 1000;
+}
+
+function candleCloseOffsetMs(style) {
+  return isPosition(style) ? 24 * 60 * 60 * 1000 : 15 * 60 * 1000;
+}
 
 async function board(trail = true, style = "liquidity") {
   const ids = Object.keys(FEEDS);
@@ -145,10 +163,14 @@ async function orderBoard(trail = true) {
     liquidity: emptyScore(),
     price: emptyScore(),
     swing: emptyScore(),
+    position: emptyScore(),
   };
+  const dailyLoaded = await mapPool(ids, 4, async (id) => ({ id, ...(await loadDaily(id)) }));
+  const dailyById = new Map(dailyLoaded.map((item) => [item.id, item]));
   for (const item of loaded) {
-    for (const style of ["liquidity", "price", "swing"]) {
-      const row = rowFromLoaded(item.id, item, trail, style);
+    for (const style of DESK_STYLES) {
+      const source = isPosition(style) ? dailyById.get(item.id) || item : item;
+      const row = rowFromLoaded(item.id, source, trail, style);
       foldScore(buckets[style], row);
       delete row.moves;
       const update = row.manage_stage === "aim_be" || row.manage_stage === "aim_tp3";
@@ -156,7 +178,7 @@ async function orderBoard(trail = true) {
     }
   }
   trades.sort((a, b) => (b.win_rate ?? -1) - (a.win_rate ?? -1) || String(a.instrument_id).localeCompare(String(b.instrument_id)));
-  const strategies = ["liquidity", "price", "swing"].map((style) => finishScore(style, buckets[style]));
+  const strategies = DESK_STYLES.map((style) => finishScore(style, buckets[style]));
   strategies.sort((a, b) => (b.win_rate ?? -1) - (a.win_rate ?? -1) || b.closed_trades - a.closed_trades || b.account_end - a.account_end);
   return {
     manual: true,
@@ -242,11 +264,11 @@ async function dashboard(trail = true) {
 
 async function alerts(trail = true) {
   const notices = [];
-  for (const style of ["liquidity", "price", "swing"]) {
+  for (const style of DESK_STYLES) {
     const view = await board(trail, style);
     for (const row of view.rows) {
       const setup = Date.parse(row.setup_time || row.candle_time || "");
-      const tooLate = Number.isFinite(setup) && Date.now() - (setup + 15 * 60 * 1000) > 20 * 60 * 1000;
+      const tooLate = Number.isFinite(setup) && Date.now() - (setup + candleCloseOffsetMs(style)) > readyHorizonMs(style);
       if ((row.action !== "BUY" && row.action !== "SELL") || !row.fresh || !row.order_valid || tooLate) continue;
       notices.push({
       id: `${style}:${row.instrument_id}:${row.action}:${row.setup_time || row.candle_time}`,
@@ -277,9 +299,9 @@ async function chart(id, timeframe, trail = true, style = "liquidity") {
   if (!Object.hasOwn(FEEDS, id)) {
     return { detail: "That symbol is not on the live observer.", manual: true, orders_sent: false };
   }
-  const loaded = await load(id);
+  const loaded = isPosition(style) ? await loadDaily(id) : await load(id);
   const decision = trailPlan(planFor(loaded.bars, style), loaded.bars, trail);
-  const shown = loaded.bars.slice(-96);
+  const shown = loaded.bars.slice(isPosition(style) ? -120 : -96);
   const quote = {
     instrument_id: id,
     vendor_symbol: FEEDS[id].vendor,
@@ -292,7 +314,7 @@ async function chart(id, timeframe, trail = true, style = "liquidity") {
     manual: true,
     orders_sent: false,
     instrument_id: id,
-    timeframe,
+    timeframe: isPosition(style) ? "D1" : timeframe,
     data_status: loaded.status,
     source: "yahoo_finance",
     instruction: decision.plan,
@@ -311,10 +333,17 @@ async function chart(id, timeframe, trail = true, style = "liquidity") {
 function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
   const decision = trailPlan(planFor(loaded.bars, style), loaded.bars, trail);
   const fresh = loaded.status === "live" || loaded.status === "delayed";
-  const action = fresh || decision.action === "NO_TRADE" || decision.action === "WAITING_FOR_CONFIRMATION" ? decision.action : "WAITING_FOR_CONFIRMATION";
+  let action = fresh || decision.action === "NO_TRADE" || decision.action === "WAITING_FOR_CONFIRMATION" ? decision.action : "WAITING_FOR_CONFIRMATION";
   const record = trackRecord(loaded.bars, trail, style);
   const moves = record.moves || [];
   delete record.moves;
+  let planText = fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`;
+  let orderValid = Boolean(decision.order_valid) && fresh && (action === "BUY" || action === "SELL");
+  if (isPosition(style) && orderValid && record.closed >= 8 && record.win_rate != null && record.win_rate < 0.48) {
+    orderValid = false;
+    action = "WAITING_FOR_CONFIRMATION";
+    planText = `A position setup exists, but this symbol's daily track record is below 48% (${Math.round(record.win_rate * 100)}% on ${record.closed} closed), so it is not listed as ready.`;
+  }
   return {
     instrument_id: id,
     display_name: id,
@@ -348,12 +377,12 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     style,
     style_label: (DESK[style] || DESK.liquidity).label,
     win_rate: record.win_rate,
-    order_valid: Boolean(decision.order_valid) && fresh && (action === "BUY" || action === "SELL"),
+    order_valid: orderValid,
     manage_stage: decision.manage_stage || "none",
     manage_stop: decision.manage_stop ?? decision.stop,
     manage_aim: decision.manage_aim ?? decision.tp1,
     original_stop: decision.original_stop ?? decision.stop,
-    plan: fresh ? decision.plan : `The public price is not fresh, so this is not a live entry. ${decision.plan}`,
+    plan: planText,
     record,
     moves,
     trail: decision.trail || null,
@@ -362,7 +391,8 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
 }
 
 async function rowFor(id, trail = true, style = "liquidity") {
-  return rowFromLoaded(id, await load(id), trail, style);
+  const loaded = isPosition(style) ? await loadDaily(id) : await load(id);
+  return rowFromLoaded(id, loaded, trail, style);
 }
 
 function sumRecords(rows) {
@@ -401,16 +431,16 @@ async function scanner() {
   return { results, qualified: view.qualified, note: "Unqualified rows are not ranked as trades. No order is sent." };
 }
 
-async function load(id) {
-  const cached = cache.get(id);
-  if (cached && Date.now() - cached.at < 20000) return cached.value;
+async function fetchYahoo(id, interval, range, bucketSeconds, cacheKey, ttlMs) {
+  const cached = cache.get(cacheKey);
+  if (cached && Date.now() - cached.at < ttlMs) return cached.value;
   const vendor = FEEDS[id].vendor;
-  const response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=15m&range=5d`, {
+  const response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=${interval}&range=${range}`, {
     headers: { "user-agent": "LiquidityPro/0.1" },
   });
   if (!response.ok) {
     const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null };
-    cache.set(id, { at: Date.now(), value: empty });
+    cache.set(cacheKey, { at: Date.now(), value: empty });
     return empty;
   }
   const payload = await response.json();
@@ -426,16 +456,27 @@ async function load(id) {
     if ([open, high, low, close].some((value) => value == null || !Number.isFinite(value))) return;
     raw.push({ time: stamp, open, high, low, close, volume: (quote.volume && quote.volume[index]) || 0 });
   });
-  const bars = floor(raw, 15 * 60);
+  const bars = floor(raw, bucketSeconds);
   const meta = result.meta || {};
   const market = meta.regularMarketTime || 0;
   const age = market ? Math.max(0, Math.floor(Date.now() / 1000 - market)) : null;
   const price = Number.isFinite(meta.regularMarketPrice) ? meta.regularMarketPrice : bars.length ? bars[bars.length - 1].close : null;
   let status = "unavailable";
-  if (price != null && age != null) status = age <= 120 ? "live" : age <= 20 * 60 ? "delayed" : "stale";
-  const value = { bars, price, status, ageSeconds: age };
-  cache.set(id, { at: Date.now(), value });
+  if (price != null && age != null) {
+    if (interval === "1d") status = age <= 2 * 24 * 60 * 60 ? "live" : age <= 4 * 24 * 60 * 60 ? "delayed" : "stale";
+    else status = age <= 120 ? "live" : age <= 20 * 60 ? "delayed" : "stale";
+  }
+  const value = { bars, price, status, ageSeconds: age, interval };
+  cache.set(cacheKey, { at: Date.now(), value });
   return value;
+}
+
+async function load(id) {
+  return fetchYahoo(id, "15m", "5d", 15 * 60, id, 20000);
+}
+
+async function loadDaily(id) {
+  return fetchYahoo(id, "1d", "2y", 24 * 60 * 60, `daily:${id}`, 120000);
 }
 
 function floor(bars, seconds) {
@@ -572,7 +613,165 @@ function plan(bars) {
 function planFor(bars, style) {
   if (style === "price") return pricePlan(bars);
   if (style === "swing") return swingPlan(bars);
+  if (style === "position") return positionPlan(bars);
   return plan(bars);
+}
+
+function emaSeries(values, period) {
+  const out = new Array(values.length).fill(null);
+  if (values.length < period) return out;
+  let sum = 0;
+  for (let index = 0; index < period; index += 1) sum += values[index];
+  let prev = sum / period;
+  out[period - 1] = prev;
+  const weight = 2 / (period + 1);
+  for (let index = period; index < values.length; index += 1) {
+    prev = values[index] * weight + prev * (1 - weight);
+    out[index] = prev;
+  }
+  return out;
+}
+
+function positionStop(entry, extreme, atr, bull) {
+  const cushion = Math.max(atr * 0.35, tick(entry));
+  const structure = bull ? extreme - cushion : extreme + cushion;
+  const atrStop = bull ? entry - atr * 1.6 : entry + atr * 1.6;
+  let stop = bull ? Math.min(structure, atrStop) : Math.max(structure, atrStop);
+  let risk = Math.abs(entry - stop);
+  const minRisk = Math.max(atr * 0.9, entry * 0.004);
+  const maxRisk = Math.min(atr * 2.4, entry * 0.035);
+  if (risk < minRisk) {
+    stop = bull ? entry - minRisk : entry + minRisk;
+    risk = minRisk;
+  }
+  if (risk > maxRisk) {
+    stop = bull ? entry - maxRisk : entry + maxRisk;
+    risk = maxRisk;
+  }
+  return { stop, risk, logical: risk > 0 && risk <= maxRisk + tick(entry) };
+}
+
+function positionPlan(bars) {
+  const empty = base("NO_TRADE", null, "No daily EMA20 pullback in a confirmed trend.");
+  if (bars.length < 230) return { ...empty, order_valid: false, manage_stage: "none" };
+  const closed = bars.slice(0, -1);
+  const last = closed[closed.length - 1];
+  const closes = closed.map((bar) => bar.close);
+  const ema20 = emaSeries(closes, 20);
+  const ema50 = emaSeries(closes, 50);
+  const ema200 = emaSeries(closes, 200);
+  const atr = averageRange(closed.slice(-30));
+  let setup = null;
+  const start = Math.max(210, closed.length - 5);
+  for (let index = start; index < closed.length; index += 1) {
+    const bar = closed[index];
+    const e20 = ema20[index];
+    const e50 = ema50[index];
+    const e200 = ema200[index];
+    if (e20 == null || e50 == null || e200 == null) continue;
+    const lookback = closed.slice(Math.max(0, index - 8), index + 1);
+    const pullLow = Math.min(...lookback.map((item) => item.low));
+    const pullHigh = Math.max(...lookback.map((item) => item.high));
+    const body = Math.abs(bar.close - bar.open);
+    const range = Math.max(bar.high - bar.low, tick(bar.close));
+    const strong = body >= range * 0.35;
+    const bullTrend = e50 > e200 && bar.close > e200 && e20 > e50;
+    const bearTrend = e50 < e200 && bar.close < e200 && e20 < e50;
+    const bullTouch = pullLow <= e20 + atr * 0.12;
+    const bearTouch = pullHigh >= e20 - atr * 0.12;
+    const bullTrigger = strong && bar.close > bar.open && bar.close > e20 && bar.low <= e20 + atr * 0.3;
+    const bearTrigger = strong && bar.close < bar.open && bar.close < e20 && bar.high >= e20 - atr * 0.3;
+    if (bullTrend && bullTouch && bullTrigger) {
+      setup = {
+        direction: "bullish",
+        pool: bar.close,
+        extreme: pullLow,
+        close: bar.close,
+        index,
+        time: bar.time,
+        reclaimed: true,
+        projected: false,
+        ema20: e20,
+        ema50: e50,
+        ema200: e200,
+      };
+    } else if (bearTrend && bearTouch && bearTrigger) {
+      setup = {
+        direction: "bearish",
+        pool: bar.close,
+        extreme: pullHigh,
+        close: bar.close,
+        index,
+        time: bar.time,
+        reclaimed: true,
+        projected: false,
+        ema20: e20,
+        ema50: e50,
+        ema200: e200,
+      };
+    }
+  }
+  if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, order_valid: false, manage_stage: "none", ...times(last.time) };
+  const entry = setup.pool;
+  const bull = setup.direction === "bullish";
+  const placed = positionStop(entry, setup.extreme, atr, bull);
+  const risk = placed.risk;
+  const riskPct = entry ? (risk / entry) * 100 : 0;
+  const sign = bull ? 1 : -1;
+  const targets = [1, 2, 4].map((mult) => entry + sign * risk * mult);
+  const recent = closed.length - 1 - setup.index <= 2;
+  const side = bull ? "BUY" : "SELL";
+  const riskOk = riskPct <= 2.8;
+  const ready = recent && placed.logical && riskOk && targets[0] != null;
+  const action = ready ? side : targets[0] != null ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
+  const message = ready
+    ? `${action} position trade is ready on the daily chart. Trend filter EMA50/EMA200 is aligned, price pulled back to EMA20, entry is the confirmation close, stop is structure/ATR (${riskPct.toFixed(2)}% risk), TP1=1R, TP2=2R, TP3=4R for a 3–6 month hold. You place the order. Nothing is sent.`
+    : !placed.logical || !riskOk
+      ? `The position stop would be ${riskPct.toFixed(2)}% away, so this is not called ready.`
+      : "A daily EMA20 pullback plan is drawn, but the confirmation candle is no longer fresh.";
+  return {
+    action,
+    instrument_id: null,
+    entry,
+    stop: placed.stop,
+    tp1: targets[0],
+    tp2: targets[1],
+    tp3: targets[2],
+    rr1: risk === 0 ? null : 1,
+    risk_percent: riskPct,
+    score: null,
+    score_is_probability: false,
+    data_timestamp: last.time,
+    data_status: "delayed",
+    source: "yahoo_finance",
+    rejection_reasons: action === "NO_TRADE" ? [{ code: "NO_PATTERN", message }] : [],
+    explanation: [
+      message,
+      "Hold horizon is about 3–6 months. Scale out at TP1 and TP2; leave a runner for TP3.",
+      "Orders are not sent.",
+    ],
+    levels: {
+      entry,
+      stop: placed.stop,
+      tp1: targets[0],
+      tp2: targets[1],
+      tp3: targets[2],
+      ema20: setup.ema20,
+      ema50: setup.ema50,
+      ema200: setup.ema200,
+      projected: false,
+      status: ready ? "ready" : "conditional",
+      evidence: "calculated",
+    },
+    markers: [{ time: setup.time, kind: "POSITION", direction: setup.direction }],
+    liquidity: [],
+    fvgs: [],
+    order_blocks: [],
+    plan: message,
+    setup_time: setup.time,
+    order_valid: action === "BUY" || action === "SELL",
+    ...times(setup.time),
+  };
 }
 
 function priceSignal(bar, prev, atr) {
@@ -849,7 +1048,8 @@ async function mapPool(items, limit, fn) {
 function collectTrades(bars, trail = true, style = "liquidity") {
   const trades = [];
   let open = null;
-  for (let index = 20; index < bars.length; index += 1) {
+  const warm = isPosition(style) ? 220 : 20;
+  for (let index = warm; index < bars.length; index += 1) {
     const bar = bars[index];
     if (open) {
       const long = open.direction === "bullish";
@@ -865,7 +1065,7 @@ function collectTrades(bars, trail = true, style = "liquidity") {
       }
     }
     if (open) continue;
-    const start = Math.max(0, index - 60);
+    const start = isPosition(style) ? 0 : Math.max(0, index - 60);
     const decision = planFor(bars.slice(start, index + 1).concat([{ ...bar }]), style);
     if (decision.setup_time !== bar.time || !decision.order_valid || decision.tp1 == null) continue;
     open = {
@@ -932,12 +1132,12 @@ async function runBacktest(body) {
       assumptions: ["No order is sent."],
     };
   }
-  const loaded = await load(id);
+  const style = deskStyle(body && body.style);
+  const loaded = isPosition(style) ? await loadDaily(id) : await load(id);
   const bars = loaded.bars;
   const spread = Number(body.spread);
   const slippage = Number(body.slippage);
   const cost = (Number.isFinite(spread) ? Math.abs(spread) : 0) + (Number.isFinite(slippage) ? Math.abs(slippage) : 0);
-  const style = deskStyle(body && body.style);
   const trailing = body.trail !== false && body.trail !== 0 && body.trail !== "0";
   const resolved = collectTrades(bars, trailing, style);
   const trades = resolved.trades.map((trade) => {
@@ -986,7 +1186,7 @@ async function runBacktest(body) {
   }
   return {
     instrument_id: id,
-    timeframe: body.timeframe || "M15",
+    timeframe: isPosition(style) ? "D1" : body.timeframe || "M15",
     data_status: loaded.status,
     source: "yahoo_finance",
     orders_sent: false,
@@ -997,7 +1197,9 @@ async function runBacktest(body) {
       expectancy: closed.length ? equity / closed.length : null,
       net_profit: closed.length ? equity : null,
       max_drawdown_fraction: peak > 0 ? maxDrop / peak : equity < 0 ? 1 : 0,
-      ratio_note: "Win rate is how often price reaches TP1 before the stop. Half of a winning trade is counted at TP1 and the rest at the trailed stop. A result on public prices is not a promise of profit.",
+      ratio_note: isPosition(style)
+        ? "Position desk win rate uses daily Yahoo prices over about two years. TP1=1R, TP2=2R, TP3=4R. A result on public prices is not a promise of profit."
+        : "Win rate is how often price reaches TP1 before the stop. Half of a winning trade is counted at TP1 and the rest at the trailed stop. A result on public prices is not a promise of profit.",
       account_start: 1000,
       account_end: account,
       sl_hit: record.sl,
@@ -1009,13 +1211,21 @@ async function runBacktest(body) {
     record,
     trades: trades.slice(-8).reverse(),
     warnings: loaded.status === "unavailable" ? ["The public prices could not be read."] : [],
-    assumptions: [
-      "Prices are Yahoo Finance, not an Exness quote.",
-      "Each trade uses the sweep plan: entry at the swept level, stop beyond that support, and TP1, TP2, and TP3.",
-      "The track record counts a stop only when price hits SL before any target. Reaching TP1 counts as a target.",
-      "If one candle touches both the stop and a target, it counts as a stop.",
-      "No order is sent.",
-    ],
+    assumptions: isPosition(style)
+      ? [
+          "Prices are Yahoo Finance daily bars, not an Exness quote.",
+          "Trend filter: EMA50 vs EMA200. Entry after a pullback reclaim of EMA20.",
+          "Stop uses the pullback extreme with ATR cushion. Targets are 1R, 2R, and 4R for a multi-month hold.",
+          "If one candle touches both the stop and a target, it counts as a stop.",
+          "No order is sent.",
+        ]
+      : [
+          "Prices are Yahoo Finance, not an Exness quote.",
+          "Each trade uses the sweep plan: entry at the swept level, stop beyond that support, and TP1, TP2, and TP3.",
+          "The track record counts a stop only when price hits SL before any target. Reaching TP1 counts as a target.",
+          "If one candle touches both the stop and a target, it counts as a stop.",
+          "No order is sent.",
+        ],
   };
 }
 

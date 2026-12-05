@@ -16,7 +16,7 @@ class HomePage extends StatefulWidget {
     required this.api,
     this.style = 'liquidity',
     this.onStyle,
-    this.enabled = const {'liquidity', 'price', 'swing'},
+    this.enabled = const {'liquidity', 'price', 'swing', 'position'},
     this.weekendSession = true,
     this.chartVisible = true,
     this.alertSound = 'chime',
@@ -36,6 +36,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   static const Duration _readyWindow = Duration(minutes: 20);
+  static const Duration _positionReadyWindow = Duration(days: 3);
   Map<String, dynamic>? _board;
   List<Map<String, dynamic>> _orders = const [];
   String? _openSymbol;
@@ -54,6 +55,7 @@ class _HomePageState extends State<HomePage> {
   Map<String, String> _todoStatus = {};
   DateTime? _clearedAt;
   final Set<String> _clearedIds = {};
+  List<Map<String, dynamic>> _history = const [];
   Timer? _refresh;
 
   @override
@@ -121,6 +123,7 @@ class _HomePageState extends State<HomePage> {
         }
       }
       chartTrade ??= readyRows.isEmpty ? null : readyRows.first;
+      await _archiveSignals(tradeRows, readyRows);
       final selectedIsInSession = sessionRows.any((row) => row['instrument_id']?.toString() == _selected);
       final follow = _eligibleRow(board['follow']);
       final drawn = _eligibleRow(board['drawn']);
@@ -132,7 +135,8 @@ class _HomePageState extends State<HomePage> {
       Map<String, dynamic>? chart;
       if (widget.chartVisible && chartTrade != null) {
         final chartStyle = chartTrade['style']?.toString() ?? widget.style;
-        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=M15&trail=$trail&style=$chartStyle');
+        final timeframe = chartStyle == 'position' ? 'D1' : 'M15';
+        chart = await widget.api.getJson('/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle');
         final rawDecision = (chart['decision'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
         chart['decision'] = {
           ...rawDecision,
@@ -244,7 +248,22 @@ class _HomePageState extends State<HomePage> {
         _clearedIds.addAll(decoded.map((item) => item.toString()));
       }
     }
+    final historyRaw = prefs.getString('signal-history');
+    if (historyRaw != null && historyRaw.isNotEmpty) {
+      final decoded = jsonDecode(historyRaw);
+      if (decoded is List) {
+        _history = decoded.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
+      }
+    }
     setState(() {});
+  }
+
+  Duration _readyWindowFor(Map<String, dynamic> row) {
+    return (row['style']?.toString() ?? '') == 'position' ? _positionReadyWindow : _readyWindow;
+  }
+
+  Duration _candleCloseFor(Map<String, dynamic> row) {
+    return (row['style']?.toString() ?? '') == 'position' ? const Duration(days: 1) : const Duration(minutes: 15);
   }
 
   bool _orderStillValid(Map<String, dynamic> row) {
@@ -256,10 +275,62 @@ class _HomePageState extends State<HomePage> {
     final raw = row['setup_time']?.toString();
     final setupAt = raw == null || raw.isEmpty ? null : DateTime.tryParse(raw);
     if (setupAt != null) {
-      final appearedAt = setupAt.toUtc().add(const Duration(minutes: 15));
-      if (DateTime.now().toUtc().difference(appearedAt) > _readyWindow) return false;
+      final appearedAt = setupAt.toUtc().add(_candleCloseFor(row));
+      if (DateTime.now().toUtc().difference(appearedAt) > _readyWindowFor(row)) return false;
     }
     return true;
+  }
+
+  Future<void> _archiveSignals(List<Map<String, dynamic>> tradeRows, List<Map<String, dynamic>> readyRows) async {
+    final readyIds = {for (final row in readyRows) _tradeId(row)};
+    final byId = {for (final row in _history) _tradeId(row): Map<String, dynamic>.from(row)};
+    for (final row in tradeRows) {
+      final action = row['action']?.toString();
+      if (action != 'BUY' && action != 'SELL') continue;
+      if (row['entry'] == null || row['stop'] == null) continue;
+      if (!_deskEnabled(row)) continue;
+      final id = _tradeId(row);
+      final snapshot = {
+        'id': id,
+        'instrument_id': row['instrument_id'],
+        'action': row['action'],
+        'style': row['style'],
+        'style_label': row['style_label'],
+        'entry': row['entry'],
+        'stop': row['original_stop'] ?? row['stop'],
+        'tp1': row['tp1'],
+        'tp2': row['tp2'],
+        'tp3': row['tp3'],
+        'setup_time': row['setup_time'],
+        'signal_label': row['signal_label'],
+        'win_rate': row['win_rate'],
+        'plan': row['plan'],
+        'saved_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      byId[id] = snapshot;
+    }
+    for (final entry in byId.entries) {
+      final live = readyIds.contains(entry.key);
+      final todo = _todoStatus[entry.key] ?? 'open';
+      final cleared = _clearedIds.contains(entry.key);
+      entry.value['status'] = live
+          ? 'ready'
+          : cleared
+              ? 'cleared'
+              : todo != 'open'
+                  ? 'placed'
+                  : 'expired';
+    }
+    final sorted = byId.values.toList()
+      ..sort((a, b) {
+        final left = DateTime.tryParse(a['setup_time']?.toString() ?? a['saved_at']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final right = DateTime.tryParse(b['setup_time']?.toString() ?? b['saved_at']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return right.compareTo(left);
+      });
+    _history = sorted.take(120).toList();
+    final prefs = _prefsHold ?? await SharedPreferences.getInstance();
+    _prefsHold = prefs;
+    await prefs.setString('signal-history', jsonEncode(_history));
   }
 
   bool _deskEnabled(Map<String, dynamic> row) {
@@ -659,7 +730,7 @@ class _HomePageState extends State<HomePage> {
     final raw = _comparison?['strategies'];
     final list = raw is List ? raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList() : <Map<String, dynamic>>[];
     if (list.isEmpty) {
-      return const Panel(child: Text('The three desks are still being compared on the same prices.'));
+      return const Panel(child: Text('The desks are still being compared on the same prices.'));
     }
     final best = list.first;
     final label = best['style_label']?.toString() ?? 'Liquidity';
@@ -752,6 +823,7 @@ class _HomePageState extends State<HomePage> {
             if (widget.enabled.contains('liquidity')) const StatusPill(label: 'LIQUIDITY ON', tone: 'live'),
             if (widget.enabled.contains('price')) const StatusPill(label: 'PRICE ACTION ON', tone: 'live'),
             if (widget.enabled.contains('swing')) const StatusPill(label: 'SWING ON', tone: 'live'),
+            if (widget.enabled.contains('position')) const StatusPill(label: 'POSITION ON', tone: 'live'),
             if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
           ],
         ),
@@ -783,7 +855,84 @@ class _HomePageState extends State<HomePage> {
                   ? 'Weekend session is off. No weekend trade will appear.'
                   : 'No fresh trade is ready to place for the active desks and session.')),
         ...cards,
+        const SizedBox(height: 10),
+        _historyPanel(available),
       ],
+    );
+  }
+
+  Widget _historyPanel(List<Map<String, dynamic>> readyRows) {
+    final readyIds = {for (final row in readyRows) _tradeId(row)};
+    final past = _history.where((row) {
+      final id = row['id']?.toString() ?? _tradeId(row);
+      if (readyIds.contains(id)) return false;
+      if (!_deskEnabled(row)) return false;
+      return true;
+    }).toList();
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      initiallyExpanded: false,
+      title: Text('Signal history · ${past.length}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
+      subtitle: const Text('Old tickets stay here after they leave Ready to place.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+      children: [
+        if (past.isEmpty)
+          const Panel(child: Text('No removed signals yet. Ready tickets are saved here when they expire, clear, or get placed.'))
+        else
+          for (final row in past.take(40)) _historyCard(row),
+      ],
+    );
+  }
+
+  Widget _historyCard(Map<String, dynamic> row) {
+    final status = row['status']?.toString() ?? 'expired';
+    final action = row['action']?.toString();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Panel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '${actionLabel(action)} ${row['instrument_id']}',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                StatusPill(label: actionLabel(action), tone: actionTone(action)),
+                StatusPill(
+                  label: status.toUpperCase(),
+                  tone: status == 'placed' ? 'live' : 'muted',
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${row['style_label'] ?? 'Desk'} · ${_winLabel(row)} · ${_appearedLabel(row)}',
+              style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Entry ${_copyPrice(row['entry'])}   SL ${_copyPrice(row['stop'])}   TP1 ${_copyPrice(row['tp1'])}   TP2 ${_copyPrice(row['tp2'])}   TP3 ${_copyPrice(row['tp3'])}',
+              style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () => _copyTicket({
+                  ...row,
+                  'stop': row['stop'],
+                }),
+                icon: const Icon(Icons.copy, size: 16),
+                label: const Text('Copy ticket'),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
