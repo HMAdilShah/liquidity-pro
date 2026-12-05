@@ -150,6 +150,18 @@ function rateLimited(route, request) {
 }
 
 export async function handle(request) {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, POST, OPTIONS",
+        "access-control-allow-headers": "Content-Type",
+        "access-control-max-age": "86400",
+        "cache-control": "no-store",
+      },
+    });
+  }
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
   const api = parts[0] === "api" ? parts.slice(1) : parts;
@@ -206,7 +218,16 @@ export async function handle(request) {
 }
 
 function json(body, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...HEADERS } });
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json",
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+      "access-control-allow-headers": "Content-Type",
+      ...HEADERS,
+    },
+  });
 }
 
 function isWeekend() {
@@ -251,9 +272,17 @@ function candleCloseOffsetMs(style) {
   return isPosition(style) ? 24 * 60 * 60 * 1000 : 15 * 60 * 1000;
 }
 
+function poolConcurrency() {
+  // Service workers share the browser connection budget; keep Yahoo/proxy load gentle.
+  try {
+    if (typeof caches !== "undefined" && typeof Window === "undefined") return 3;
+  } catch (_) {}
+  return 6;
+}
+
 async function board(trail = true, style = "liquidity") {
   const ids = Object.keys(FEEDS);
-  const rows = (await mapPool(ids, 6, (id) => rowFor(id, trail, style))).filter(Boolean);
+  const rows = (await mapPool(ids, poolConcurrency(), (id) => rowFor(id, trail, style))).filter(Boolean);
   const pin = ["XAUUSD", "XAUUSD247", "XAGUSD", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY", "USOIL", "US30", "USTEC", "US500"];
   const pinRank = (id) => {
     const index = pin.indexOf(id);
@@ -285,7 +314,7 @@ async function board(trail = true, style = "liquidity") {
 
 async function orderBoard(trail = true) {
   const ids = Object.keys(FEEDS);
-  const loaded = (await mapPool(ids, 6, async (id) => {
+  const loaded = (await mapPool(ids, poolConcurrency(), async (id) => {
     const source = await load(id);
     return { id, ...source };
   })).filter(Boolean);
@@ -296,7 +325,7 @@ async function orderBoard(trail = true) {
     swing: emptyScore(),
     position: emptyScore(),
   };
-  const dailyLoaded = (await mapPool(ids, 4, async (id) => {
+  const dailyLoaded = (await mapPool(ids, Math.max(2, Math.floor(poolConcurrency() / 2)), async (id) => {
     const source = await loadDaily(id);
     return { id, ...source };
   })).filter(Boolean);
@@ -581,30 +610,74 @@ async function fetchYahooVendor(vendor, interval, range, bucketSeconds, cacheKey
   return fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs);
 }
 
-async function fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs) {
-  const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
-  let response;
+function yahooChartUrl(vendor, interval, range) {
+  return `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=${interval}&range=${range}`;
+}
+
+function yahooProxyUrls(url) {
+  // Browser / GitHub Pages cannot read Yahoo directly (no CORS). Serverless hosts can.
+  return [
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+    `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
+  ];
+}
+
+async function readYahooPayload(response) {
+  const text = await response.text();
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      return JSON.parse(trimmed);
+    } catch (_) {
+      return null;
+    }
+  }
+  // allorigins /get wraps the body as { contents: "..." }
   try {
-    response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=${interval}&range=${range}`, {
+    const wrapped = JSON.parse(trimmed);
+    if (wrapped && typeof wrapped.contents === "string") {
+      return JSON.parse(wrapped.contents);
+    }
+  } catch (_) {
+    return null;
+  }
+  return null;
+}
+
+async function fetchYahooResponse(vendor, interval, range) {
+  const url = yahooChartUrl(vendor, interval, range);
+  try {
+    const response = await fetch(url, {
       headers: { "user-agent": "LiquidityPro/0.1" },
       signal: AbortSignal.timeout(12_000),
     });
+    if (response.ok) {
+      const payload = await readYahooPayload(response);
+      if (payload) return payload;
+    }
   } catch (_) {
-    const cached = cache.get(cacheKey);
-    if (cached) return cached.value;
-    cache.set(cacheKey, { at: Date.now(), value: empty });
-    return empty;
+    // CORS or network — race browser-safe proxies next.
   }
-  if (!response.ok) {
-    const cached = cache.get(cacheKey);
-    if (cached) return cached.value;
-    cache.set(cacheKey, { at: Date.now(), value: empty });
-    return empty;
-  }
-  let payload;
+  const proxies = yahooProxyUrls(url);
   try {
-    payload = await response.json();
+    return await Promise.any(
+      proxies.map(async (proxyUrl) => {
+        const response = await fetch(proxyUrl, { signal: AbortSignal.timeout(20_000) });
+        if (!response.ok) throw new Error(`proxy ${response.status}`);
+        const payload = await readYahooPayload(response);
+        if (!payload) throw new Error("proxy payload");
+        return payload;
+      }),
+    );
   } catch (_) {
+    return null;
+  }
+}
+
+async function fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs) {
+  const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
+  const payload = await fetchYahooResponse(vendor, interval, range);
+  if (!payload) {
     const cached = cache.get(cacheKey);
     if (cached) return cached.value;
     cache.set(cacheKey, { at: Date.now(), value: empty });

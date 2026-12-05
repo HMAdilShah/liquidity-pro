@@ -1,3 +1,5 @@
+import { handle as handleApi } from "./lib/observer.js";
+
 const DB = "liquiditypro-alerts";
 
 self.addEventListener("install", (event) => {
@@ -8,12 +10,28 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-// Chrome requires a fetch handler for the page to be installable as an app.
-// Never fall back to a cached HTML shell for /api — that surfaces as "prices not loading".
+// GitHub Pages is static: answer /api/* inside this worker so desks keep working.
+// Chrome also needs a fetch handler for installability.
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith("/api/")) {
-    event.respondWith(fetch(event.request));
+  const path = url.pathname;
+  const apiIndex = path.indexOf("/api/");
+  if (apiIndex !== -1) {
+    const apiPath = path.slice(apiIndex);
+    const request = new Request(`${url.origin}${apiPath}${url.search}`, {
+      method: event.request.method,
+      headers: event.request.headers,
+      body: event.request.method === "GET" || event.request.method === "HEAD" ? undefined : event.request.clone().body,
+    });
+    event.respondWith(
+      handleApi(request).catch(
+        () =>
+          new Response(JSON.stringify({ detail: "The public prices could not be read.", orders_sent: false }), {
+            status: 502,
+            headers: { "content-type": "application/json", "cache-control": "no-store" },
+          }),
+      ),
+    );
     return;
   }
   event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
@@ -147,15 +165,16 @@ async function runCheckSignals() {
 
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "configure") {
-    event.waitUntil((async () => {
-      const db = await openStore();
-      await write(db, "meta", "config", {
-        enabled: Array.isArray(event.data.enabled) ? event.data.enabled : [],
-        weekendSession: Boolean(event.data.weekendSession),
-        sound: event.data.sound || "siren",
-      });
-      // Config only — signal checks are driven by ping / periodic sync so desk loads stay free.
-    })());
+    event.waitUntil(
+      (async () => {
+        const db = await openStore();
+        await write(db, "meta", "config", {
+          enabled: Array.isArray(event.data.enabled) ? event.data.enabled : [],
+          weekendSession: Boolean(event.data.weekendSession),
+          sound: event.data.sound || "siren",
+        });
+      })(),
+    );
     return;
   }
   if (event.data && event.data.type === "check") event.waitUntil(runCheckSignals());

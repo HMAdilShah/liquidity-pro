@@ -236,9 +236,6 @@
       if (document.visibilityState === "visible") window.liquidityWatch._armLock();
     });
     if ("serviceWorker" in navigator) {
-      window.addEventListener("load", function () {
-        navigator.serviceWorker.register("sw.js").catch(function () {});
-      });
       navigator.serviceWorker.addEventListener("message", function (event) {
         if (!event.data || event.data.type !== "play-alert") return;
         if (window.liquidityAlerts && window.liquidityAlerts.sound) {
@@ -246,7 +243,36 @@
         }
       });
     }
+
+    function loadFlutter() {
+      var script = document.createElement("script");
+      script.src = "flutter_bootstrap.js";
+      script.async = true;
+      document.body.appendChild(script);
+    }
+
+    // Wait for the API service worker before Flutter starts, so /api/* works on GitHub Pages.
+    (async function boot() {
+      if (!("serviceWorker" in navigator)) {
+        loadFlutter();
+        return;
+      }
+      try {
+        var registration = await navigator.serviceWorker.register("sw.js", { type: "module", scope: "./" });
+        await navigator.serviceWorker.ready;
+        if (!navigator.serviceWorker.controller) {
+          if (!sessionStorage.getItem("liquiditypro-sw")) {
+            sessionStorage.setItem("liquiditypro-sw", "1");
+            location.reload();
+            return;
+          }
+        }
+        if (registration && registration.active) {
+          // no-op: worker already claimed
+        }
+      } catch (error) {}
+      loadFlutter();
+    })();
   </script>
-  <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

@@ -58,6 +58,21 @@ The published web desk does not ship an APK. To build a local Android shell your
 
 The APK is written only to `frontend/build/app/outputs/flutter-apk/app-release.apk`. Android needs the SDK and accepted licenses. The shell loads the published private desk, so an installed copy receives dashboard updates without reinstalling.
 
+## GitHub Pages (https://hmadilshah.github.io/)
+
+The published `site/` build is static-friendly: a module service worker serves `/api/*` in the browser and reads Yahoo through CORS-safe fallbacks, so desks work without the Grok serverless host.
+
+1. Create a **public** repository named exactly `HMAdilShah.github.io` under your HMAdilShah account (GitHub Pages user site).
+2. Grant that repo to the Cursor GitHub App if you want the agent to publish for you.
+3. From this repo:
+
+```bash
+./scripts/build_release.sh
+./scripts/deploy_github_pages.sh
+```
+
+Then open https://hmadilshah.github.io/ and hard-refresh once so the API service worker controls the page.
+
 ## Install on Mac
 
 Open the published desk in Chrome or Edge and choose **Install on Mac** in Settings. When the browser does not show its native install prompt, use the install icon in the address bar. In Safari, choose **File → Add to Dock**. This creates a standalone Mac app window backed by the same private web desk; sign-in and updates remain managed by the published app.
