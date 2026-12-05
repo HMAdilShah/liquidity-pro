@@ -11,7 +11,7 @@ from app.models import AppSetting, CandleRow, Instrument, StrategyVersion
 from app.strategy.types import StrategyConfig
 
 CANDIDATES = [
-    ("XAUUSD247", "Gold 24/7", "metal", "Weekend gold. The public price is Pax Gold, which trades through Saturday and Sunday. It is not the broker XAUUSD247 quote."),
+    ("XAUUSD247", "Gold 24/7", "metal", "24/7 gold. Public price is live Pax Gold movement shifted to the COMEX gold level, not the Exness XAUUSD247 quote."),
     ("XAUUSD", "Gold", "metal", "Metals do not use equity-session hours. Weekend closure follows the configured market calendar until broker sessions are verified."),
     ("ETHUSD", "Ether", "crypto", "Crypto is continuous. This row is not broker-verified."),
     ("SOLUSD", "Solana", "crypto", "Crypto is continuous. This row is not broker-verified."),

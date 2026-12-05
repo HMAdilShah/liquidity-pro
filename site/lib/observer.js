@@ -4,7 +4,10 @@ function listed(vendor, name) {
 
 const FEEDS = {
   XAUUSD: listed("GC=F", "XAUUSD gold"),
-  XAUUSD247: { vendor: "PAXG-USD", note: "Exness lists XAUUSD247 for weekend gold. This series is Pax Gold on Yahoo Finance, not the Exness quote." },
+  XAUUSD247: {
+    vendor: "GC=F+PAXG",
+    note: "Exness lists XAUUSD247 for 24/7 gold with its own Special Price Offset. Public series: live Pax Gold weekend movement shifted onto the COMEX gold (GC=F) level so the price sits near Exness gold, not raw PAXG. Still not the Exness quote.",
+  },
   XAGUSD: listed("SI=F", "XAGUSD silver"),
   XPTUSD: listed("PL=F", "XPTUSD platinum"),
   EURUSD: listed("EURUSD=X", "EURUSD"),
@@ -393,7 +396,7 @@ async function chart(id, timeframe, trail = true, style = "liquidity") {
   const shown = loaded.bars.slice(isPosition(style) ? -120 : -96);
   const quote = {
     instrument_id: id,
-    vendor_symbol: FEEDS[id].vendor,
+    vendor_symbol: loaded.vendor || FEEDS[id].vendor,
     price: loaded.price,
     status: loaded.status,
     note: FEEDS[id].note,
@@ -459,7 +462,7 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     heatmap: style === "liquidity" ? decision.heatmap || [] : [],
     price: loaded.price,
     quote_status: loaded.status,
-    vendor_symbol: FEEDS[id].vendor,
+    vendor_symbol: loaded.vendor || FEEDS[id].vendor,
     age_seconds: loaded.ageSeconds,
     note: FEEDS[id].note,
     fresh,
@@ -520,21 +523,20 @@ async function scanner() {
   return { results, qualified: view.qualified, note: "Unqualified rows are not ranked as trades. No order is sent." };
 }
 
-async function fetchYahoo(id, interval, range, bucketSeconds, cacheKey, ttlMs) {
+async function fetchYahooVendor(vendor, interval, range, bucketSeconds, cacheKey, ttlMs) {
   const cached = cache.get(cacheKey);
   if (cached && Date.now() - cached.at < ttlMs) return cached.value;
-  const vendor = FEEDS[id].vendor;
   const response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=${interval}&range=${range}`, {
     headers: { "user-agent": "LiquidityPro/0.1" },
   });
   if (!response.ok) {
-    const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null };
+    const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
     cache.set(cacheKey, { at: Date.now(), value: empty });
     return empty;
   }
   const payload = await response.json();
   const result = payload.chart && payload.chart.result && payload.chart.result[0];
-  if (!result || !result.timestamp) return { bars: [], price: null, status: "unavailable", ageSeconds: null };
+  if (!result || !result.timestamp) return { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
   const quote = (result.indicators.quote && result.indicators.quote[0]) || {};
   const raw = [];
   result.timestamp.forEach((stamp, index) => {
@@ -555,16 +557,65 @@ async function fetchYahoo(id, interval, range, bucketSeconds, cacheKey, ttlMs) {
     if (interval === "1d") status = age <= 2 * 24 * 60 * 60 ? "live" : age <= 4 * 24 * 60 * 60 ? "delayed" : "stale";
     else status = age <= 120 ? "live" : age <= 20 * 60 ? "delayed" : "stale";
   }
-  const value = { bars, price, status, ageSeconds: age, interval };
+  const value = { bars, price, status, ageSeconds: age, interval, vendor };
+  cache.set(cacheKey, { at: Date.now(), value });
+  return value;
+}
+
+async function fetchYahoo(id, interval, range, bucketSeconds, cacheKey, ttlMs) {
+  return fetchYahooVendor(FEEDS[id].vendor, interval, range, bucketSeconds, cacheKey, ttlMs);
+}
+
+let gold247Shift = null;
+
+function shiftBars(bars, shift) {
+  return bars.map((bar) => ({
+    ...bar,
+    open: bar.open + shift,
+    high: bar.high + shift,
+    low: bar.low + shift,
+    close: bar.close + shift,
+  }));
+}
+
+async function loadXau247(interval, range, bucketSeconds, cacheKey, ttlMs) {
+  const cached = cache.get(cacheKey);
+  if (cached && Date.now() - cached.at < ttlMs) return cached.value;
+  const [paxg, comex] = await Promise.all([
+    fetchYahooVendor("PAXG-USD", interval, range, bucketSeconds, `${cacheKey}:paxg`, ttlMs),
+    fetchYahooVendor("GC=F", interval, range, bucketSeconds, `${cacheKey}:gcf`, ttlMs),
+  ]);
+  if (paxg.price == null || !paxg.bars.length) {
+    const fallback = comex.price != null ? { ...comex, vendor: "GC=F" } : paxg;
+    cache.set(cacheKey, { at: Date.now(), value: fallback });
+    return fallback;
+  }
+  if (comex.price != null && Number.isFinite(comex.price) && (comex.status === "live" || comex.status === "delayed" || gold247Shift == null)) {
+    gold247Shift = comex.price - paxg.price;
+  }
+  const shift = gold247Shift == null ? 0 : gold247Shift;
+  const value = {
+    bars: shiftBars(paxg.bars, shift),
+    price: paxg.price + shift,
+    status: paxg.status,
+    ageSeconds: paxg.ageSeconds,
+    interval,
+    vendor: "GC=F+PAXG",
+    shift,
+    comex_price: comex.price,
+    paxg_price: paxg.price,
+  };
   cache.set(cacheKey, { at: Date.now(), value });
   return value;
 }
 
 async function load(id) {
+  if (id === "XAUUSD247") return loadXau247("15m", "5d", 15 * 60, "xau247:15m", 20000);
   return fetchYahoo(id, "15m", "5d", 15 * 60, id, 20000);
 }
 
 async function loadDaily(id) {
+  if (id === "XAUUSD247") return loadXau247("1d", "2y", 24 * 60 * 60, "xau247:1d", 120000);
   return fetchYahoo(id, "1d", "2y", 24 * 60 * 60, `daily:${id}`, 120000);
 }
 

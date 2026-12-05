@@ -14,7 +14,10 @@ def _listed(vendor: str, name: str) -> dict:
 
 FEEDS = {
     "XAUUSD": _listed("GC=F", "XAUUSD gold"),
-    "XAUUSD247": {"vendor_symbol": "PAXG-USD", "note": "Exness lists XAUUSD247 for weekend gold. This series is Pax Gold on Yahoo Finance, not the Exness quote."},
+    "XAUUSD247": {
+        "vendor_symbol": "GC=F+PAXG",
+        "note": "Exness lists XAUUSD247 for 24/7 gold with its own Special Price Offset. Public series: live Pax Gold weekend movement shifted onto the COMEX gold (GC=F) level so the price sits near Exness gold, not raw PAXG. Still not the Exness quote.",
+    },
     "XAGUSD": _listed("SI=F", "XAGUSD silver"),
     "XPTUSD": _listed("PL=F", "XPTUSD platinum"),
     "EURUSD": _listed("EURUSD=X", "EURUSD"),
