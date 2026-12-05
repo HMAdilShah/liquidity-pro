@@ -19,7 +19,8 @@ python3 "$root/scripts/generate_app_icons.py"
 )
 
 # Keep the server routes and observer implementation already in site/.
+# Do not copy the Android APK into site/ — opaque binaries are not publishable.
 tar -C "$frontend/build/web" --exclude=canvaskit -cf - . | tar -C "$site" -xf -
-cp "$frontend/build/app/outputs/flutter-apk/app-release.apk" "$site/liquidity-pro.apk"
+rm -f "$site/liquidity-pro.apk"
 
-echo "Built web release and $site/liquidity-pro.apk"
+echo "Built web release into $site (APK stays under frontend/build/app/outputs only)"

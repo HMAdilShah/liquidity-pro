@@ -29,3 +29,5 @@ secrets/
 *.pem
 *.key
 credentials.json
+site/liquidity-pro.apk
+**/liquidity-pro.apk

@@ -50,15 +50,13 @@ Open the printed web address. The chart page loads XAUUSD from the backend.
 
 ## Android app
 
-The release APK opens the same desk as the website, so prices, alerts, and charts stay the ones you already use. On a phone, sign in once when the desk asks. Settings on the website has **Download Android app**. The file is `site/liquidity-pro.apk`.
-
-To build it yourself:
+The published web desk does not ship an APK. To build a local Android shell yourself (not for hosting under `site/`):
 
 ```bash
 ./scripts/build_release.sh
 ```
 
-The release command rebuilds both the published web bundle and `site/liquidity-pro.apk`, preventing a web release from leaving an older APK behind. The APK is also written to `frontend/build/app/outputs/flutter-apk/app-release.apk`. Android needs the SDK and accepted licenses. Install the file on the phone and allow installs from this source. The Android shell loads the published private desk, so an installed copy receives dashboard updates without reinstalling.
+The APK is written only to `frontend/build/app/outputs/flutter-apk/app-release.apk`. Android needs the SDK and accepted licenses. The shell loads the published private desk, so an installed copy receives dashboard updates without reinstalling.
 
 ## Install on Mac
 

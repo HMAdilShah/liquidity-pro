@@ -51,6 +51,65 @@ const FEEDS = {
 
 const HEADERS = { "cache-control": "no-store" };
 
+const RATE_BUCKETS = new Map();
+const RATE_LIMITS = {
+  alerts: { limit: 6, windowMs: 60_000 },
+  observer_all: { limit: 10, windowMs: 60_000 },
+  observer: { limit: 30, windowMs: 60_000 },
+  dashboard: { limit: 12, windowMs: 60_000 },
+  scanner: { limit: 12, windowMs: 60_000 },
+  backtests: { limit: 4, windowMs: 60_000 },
+  charts: { limit: 40, windowMs: 60_000 },
+  default: { limit: 60, windowMs: 60_000 },
+};
+
+function clientKey(request) {
+  const headers = request.headers;
+  const forwarded = headers.get("x-forwarded-for") || headers.get("cf-connecting-ip") || headers.get("x-real-ip") || "";
+  const ip = forwarded.split(",")[0].trim();
+  return ip || "anonymous";
+}
+
+function rateBucketKey(route, request) {
+  return `${route}:${clientKey(request)}`;
+}
+
+function takeRate(route, request) {
+  const rule = RATE_LIMITS[route] || RATE_LIMITS.default;
+  const key = rateBucketKey(route, request);
+  const now = Date.now();
+  let bucket = RATE_BUCKETS.get(key);
+  if (!bucket || now - bucket.startedAt >= rule.windowMs) {
+    bucket = { startedAt: now, count: 0 };
+    RATE_BUCKETS.set(key, bucket);
+  }
+  if (RATE_BUCKETS.size > 4000) {
+    for (const [entryKey, entry] of RATE_BUCKETS) {
+      if (now - entry.startedAt >= 5 * 60_000) RATE_BUCKETS.delete(entryKey);
+    }
+  }
+  bucket.count += 1;
+  if (bucket.count > rule.limit) {
+    const retryAfter = Math.max(1, Math.ceil((rule.windowMs - (now - bucket.startedAt)) / 1000));
+    return { ok: false, retryAfter, limit: rule.limit };
+  }
+  return { ok: true, remaining: Math.max(0, rule.limit - bucket.count), limit: rule.limit };
+}
+
+function rateLimited(route, request) {
+  const result = takeRate(route, request);
+  if (result.ok) return null;
+  return new Response(JSON.stringify({ detail: "Too many requests. Slow down and try again.", orders_sent: false }), {
+    status: 429,
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      "retry-after": String(result.retryAfter),
+      "x-ratelimit-limit": String(result.limit),
+    },
+  });
+}
+
 export async function handle(request) {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
@@ -59,15 +118,45 @@ export async function handle(request) {
     if (api[0] === "health") return json({ status: "ok", service: "liquiditypro", automated_execution: false, orders_sent: false });
     const trail = url.searchParams.get("trail") !== "0";
     const requested = url.searchParams.get("style");
-    if (requested === "all" && api[0] === "observer" && !api[1]) return json(await orderBoard(trail));
+    if (requested === "all" && api[0] === "observer" && !api[1]) {
+      const limited = rateLimited("observer_all", request);
+      if (limited) return limited;
+      return json(await orderBoard(trail));
+    }
     const style = deskStyle(requested);
-    if (api[0] === "dashboard") return json(await dashboard(trail));
-    if (api[0] === "alerts") return json(await alerts(trail));
-    if (api[0] === "observer" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail, style));
-    if (api[0] === "observer") return json(await board(trail, style));
-    if (api[0] === "charts" && api[1]) return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail));
-    if (api[0] === "scanner") return json(await scanner());
+    if (api[0] === "dashboard") {
+      const limited = rateLimited("dashboard", request);
+      if (limited) return limited;
+      return json(await dashboard(trail));
+    }
+    if (api[0] === "alerts") {
+      const limited = rateLimited("alerts", request);
+      if (limited) return limited;
+      return json(await alerts(trail));
+    }
+    if (api[0] === "observer" && api[1]) {
+      const limited = rateLimited("charts", request);
+      if (limited) return limited;
+      return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail, style));
+    }
+    if (api[0] === "observer") {
+      const limited = rateLimited("observer", request);
+      if (limited) return limited;
+      return json(await board(trail, style));
+    }
+    if (api[0] === "charts" && api[1]) {
+      const limited = rateLimited("charts", request);
+      if (limited) return limited;
+      return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail));
+    }
+    if (api[0] === "scanner") {
+      const limited = rateLimited("scanner", request);
+      if (limited) return limited;
+      return json(await scanner());
+    }
     if (request.method === "POST" && api[0] === "backtests") {
+      const limited = rateLimited("backtests", request);
+      if (limited) return limited;
       const body = await request.json().catch(() => ({}));
       return json(await runBacktest(body || {}));
     }

@@ -6,7 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api_client.dart';
 import '../core/install_app.dart';
-import '../core/open_link.dart';
 import '../features/home_page.dart';
 import '../notifications/browser_notice.dart';
 
@@ -21,7 +20,6 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  static const _apkVersion = '1.0.2';
   String _style = 'liquidity';
   final Map<String, bool> _enabled = {
     'liquidity': true,
@@ -245,30 +243,14 @@ class _HomeShellState extends State<HomeShell> {
   Widget _appDownloads() {
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          OutlinedButton.icon(
-            onPressed: () => openLink('${Uri.base.origin}/liquidity-pro.apk?v=$_apkVersion'),
-            icon: const Icon(Icons.android, size: 18),
-            label: const Text('Android APK · v$_apkVersion'),
-          ),
-          const Text(
-            'The installed app always opens the latest published dashboard.',
-            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 6),
-          OutlinedButton.icon(
-            onPressed: () async {
-              final message = await installOnMac();
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-            },
-            icon: const Icon(Icons.laptop_mac, size: 18),
-            label: const Text('Install on Mac'),
-          ),
-        ],
+      child: OutlinedButton.icon(
+        onPressed: () async {
+          final message = await installOnMac();
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+        },
+        icon: const Icon(Icons.laptop_mac, size: 18),
+        label: const Text('Install on Mac'),
       ),
     );
   }
