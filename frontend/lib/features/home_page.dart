@@ -54,6 +54,8 @@ class _HomePageState extends State<HomePage> {
   bool _trail = true;
   bool _heardReady = false;
   final Set<String> _heard = {};
+  final Map<String, DateTime> _lastNag = {};
+  static const Duration _nagEvery = Duration(seconds: 18);
   Map<String, String> _todoStatus = {};
   DateTime? _clearedAt;
   final Set<String> _clearedIds = {};
@@ -287,17 +289,24 @@ class _HomePageState extends State<HomePage> {
   void _noticeReady(List<Map<String, dynamic>> rows) {
     var play = false;
     Map<String, dynamic>? firstNew;
+    final now = DateTime.now().toUtc();
     for (final row in rows) {
       if (!_showInList(row)) continue;
       final id = _tradeId(row);
-      if (_heard.contains(id)) continue;
+      final last = _lastNag[id];
+      final due = last == null || now.difference(last) >= _nagEvery;
+      if (!due) continue;
       _heard.add(id);
+      _lastNag[id] = now;
       play = true;
       firstNew ??= row;
     }
+    // Drop nag timers for tickets that are no longer open/ready.
+    final live = {for (final row in rows.where(_showInList)) _tradeId(row)};
+    _lastNag.removeWhere((id, _) => !live.contains(id));
     if (_heardReady && play) {
       playReadySound(widget.alertSound);
-      Future<void>.delayed(const Duration(seconds: 13), () {
+      Future<void>.delayed(const Duration(seconds: 12), () {
         if (!mounted) return;
         playReadySound(widget.alertSound);
       });
@@ -310,8 +319,24 @@ class _HomePageState extends State<HomePage> {
           _tradeId(firstNew),
         );
       }
+      _syncDismissalsToWorker();
     }
     _heardReady = true;
+  }
+
+  void _silenceTrade(String id) {
+    _lastNag.remove(id);
+    _heard.add(id);
+    _syncDismissalsToWorker();
+  }
+
+  void _syncDismissalsToWorker() {
+    final dismissed = <String>{
+      ..._clearedIds,
+      for (final entry in _todoStatus.entries)
+        if (entry.value != 'open') entry.key,
+    };
+    syncAlertDismissals(dismissed);
   }
 
   Future<void> _loadTodo() async {
@@ -343,6 +368,7 @@ class _HomePageState extends State<HomePage> {
         _history = decoded.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
       }
     }
+    _syncDismissalsToWorker();
     setState(() {});
   }
 
@@ -405,9 +431,11 @@ class _HomePageState extends State<HomePage> {
           ? 'ready'
           : cleared
               ? 'cleared'
-              : todo != 'open'
-                  ? 'placed'
-                  : 'expired';
+              : todo == 'rejected'
+                  ? 'rejected'
+                  : todo != 'open'
+                      ? 'placed'
+                      : 'expired';
     }
     final sorted = byId.values.toList()
       ..sort((a, b) {
@@ -456,11 +484,15 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _clearedAt = now;
       _clearedIds.addAll(ids);
+      for (final id in ids) {
+        _lastNag.remove(id);
+      }
     });
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
     await prefs.setString('list-cleared-at', now.toIso8601String());
     await prefs.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+    _syncDismissalsToWorker();
   }
 
   String _appearedLabel(Map<String, dynamic> row) {
@@ -510,10 +542,18 @@ class _HomePageState extends State<HomePage> {
   SharedPreferences? _prefsHold;
 
   Future<void> _setTodo(String id, String status) async {
-    setState(() => _todoStatus[id] = status);
+    setState(() {
+      _todoStatus[id] = status;
+      if (status != 'open') _silenceTrade(id);
+    });
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
     await prefs.setString('trade-todo', jsonEncode(_todoStatus));
+    _syncDismissalsToWorker();
+  }
+
+  Future<void> _rejectTrade(String id) async {
+    await _setTodo(id, 'rejected');
   }
 
   void _openTrade(Map<String, dynamic> row) {
@@ -922,6 +962,7 @@ class _HomePageState extends State<HomePage> {
             if (widget.enabled.contains('liquidity')) const StatusPill(label: 'LIQUIDITY ON', tone: 'live'),
             if (widget.enabled.contains('price')) const StatusPill(label: 'PRICE ACTION ON', tone: 'live'),
             if (widget.enabled.contains('swing')) const StatusPill(label: 'SWING ON', tone: 'live'),
+            if (widget.enabled.contains('breakout')) const StatusPill(label: 'BREAKOUT ON', tone: 'live'),
             if (widget.enabled.contains('position')) const StatusPill(label: 'POSITION ON', tone: 'live'),
             if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
           ],
@@ -1141,6 +1182,14 @@ class _HomePageState extends State<HomePage> {
                 child: OutlinedButton(
                   onPressed: () => _openTrade(row),
                   child: const Text('Step 2 · Open chart'),
+                ),
+              ),
+              const SizedBox(height: 6),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: () => _rejectTrade(id),
+                  child: const Text('Reject · stop alerts for this ticket'),
                 ),
               ),
               const SizedBox(height: 6),

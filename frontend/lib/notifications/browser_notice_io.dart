@@ -8,6 +8,8 @@ void pingAlertWorker() {}
 
 void configureReadyAlerts(Set<String> enabled, bool weekendSession, [String sound = 'siren']) {}
 
+void syncAlertDismissals(Set<String> ids) {}
+
 void playReadySound([String name = 'siren']) {}
 
 void showSignalNotice(String title, String body, [String tag = 'liquiditypro-ready']) {}
