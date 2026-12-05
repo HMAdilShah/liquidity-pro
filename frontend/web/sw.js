@@ -111,8 +111,17 @@ async function tellClientsToPlay(sound) {
   }
 }
 
+function apiUrl(path) {
+  const clean = String(path || "").replace(/^\//, "");
+  try {
+    return new URL(clean, self.registration.scope).toString();
+  } catch (_) {
+    return `/${clean}`;
+  }
+}
+
 async function checkSignals() {
-  const response = await fetch("/api/alerts", { cache: "no-store" });
+  const response = await fetch(apiUrl("api/alerts"), { cache: "no-store" });
   if (!response.ok) return;
   const data = await response.json();
   const alerts = data.alerts || [];
@@ -192,5 +201,9 @@ self.addEventListener("message", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  event.waitUntil(self.clients.openWindow(event.notification.data && event.notification.data.url ? event.notification.data.url : "/"));
+  event.waitUntil(
+    self.clients.openWindow(
+      event.notification.data && event.notification.data.url ? event.notification.data.url : self.registration.scope || "/",
+    ),
+  );
 });

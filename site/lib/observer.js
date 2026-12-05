@@ -79,6 +79,8 @@ const RESPONSE_TTL_MS = {
 
 const ALLOWED_CORS_ORIGINS = new Set([
   "https://hmadilshah.github.io",
+  "http://localhost:8742",
+  "http://127.0.0.1:8742",
   "https://liquidity-pro-785a.apps.grok.bot",
 ]);
 

@@ -18,8 +18,10 @@ class LiquidityApi {
 
   Uri _uri(String path) {
     if (kIsWeb) {
-      final origin = Uri.base.origin;
-      if (origin.isNotEmpty && origin != 'null') return Uri.parse('$origin$path');
+      // Honor <base href> (e.g. /liquidity-pro-webapp/ on GitHub Pages).
+      final relative = path.startsWith('/') ? path.substring(1) : path;
+      final resolved = Uri.base.resolve(relative);
+      if (resolved.origin.isNotEmpty && resolved.origin != 'null') return resolved;
     }
     final root = baseUrl.replaceAll(RegExp(r'/+$'), '');
     return Uri.parse('$root$path');
