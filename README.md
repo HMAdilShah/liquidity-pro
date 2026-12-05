@@ -60,18 +60,19 @@ The APK is written only to `frontend/build/app/outputs/flutter-apk/app-release.a
 
 ## GitHub Pages (https://hmadilshah.github.io/)
 
-The published `site/` build is static-friendly: a module service worker serves `/api/*` in the browser and reads Yahoo through CORS-safe fallbacks, so desks work without the Grok serverless host.
+The `site/` build can be published to the HMAdilShah user site. On `github.io`, the service worker forwards `/api/*` to the live Grok desk API (direct Yahoo there — no third-party proxy). Sharp 8s alerts stay on that API.
 
-1. Create a **public** repository named exactly `HMAdilShah.github.io` under your HMAdilShah account (GitHub Pages user site).
-2. Grant that repo to the Cursor GitHub App if you want the agent to publish for you.
-3. From this repo:
+1. Create a **public** repository named exactly `HMAdilShah.github.io` (no README).
+2. Grant it to the Cursor GitHub App.
+3. Set the Grok app visibility to **Public** in Publish Settings so the Pages site can read prices/alerts (private Grok gates block cross-origin API).
+4. Run:
 
 ```bash
 ./scripts/build_release.sh
 ./scripts/deploy_github_pages.sh
 ```
 
-Then open https://hmadilshah.github.io/ and hard-refresh once so the API service worker controls the page.
+Primary always-on desk remains https://liquidity-pro-785a.apps.grok.bot.
 
 ## Install on Mac
 

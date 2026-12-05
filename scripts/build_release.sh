@@ -11,10 +11,6 @@ fi
 
 python3 "$root/scripts/generate_app_icons.py"
 
-# Service worker imports the observer module; keep Flutter web and site API in sync.
-mkdir -p "$frontend/web/lib"
-cp "$site/lib/observer.js" "$frontend/web/lib/observer.js"
-
 (
   cd "$frontend"
   flutter pub get
@@ -27,10 +23,18 @@ cp "$site/lib/observer.js" "$frontend/web/lib/observer.js"
 
 # Keep the server routes and observer implementation already in site/.
 # Do not copy the Android APK into site/ — opaque binaries are not publishable.
+observer_backup="$(mktemp)"
+cp "$site/lib/observer.js" "$observer_backup"
+api_backup="$(mktemp -d)"
+cp -a "$site/api" "$api_backup/api"
 tar -C "$frontend/build/web" --exclude=canvaskit -cf - . | tar -C "$site" -xf -
-# Restore API routes if the web copy ever shadowed them (lib/observer comes from web build).
-cp "$frontend/web/lib/observer.js" "$site/lib/observer.js"
+mkdir -p "$site/lib"
+cp "$observer_backup" "$site/lib/observer.js"
+rm -rf "$site/api"
+cp -a "$api_backup/api" "$site/api"
 cp "$site/index.html" "$site/404.html"
-rm -f "$site/liquidity-pro.apk"
+touch "$site/.nojekyll"
+rm -f "$observer_backup" "$site/liquidity-pro.apk"
+rm -rf "$api_backup"
 
 echo "Built web release into $site (APK stays under frontend/build/app/outputs only)"

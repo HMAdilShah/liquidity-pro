@@ -70,9 +70,9 @@ class _HomePageState extends State<HomePage> {
     _loadTodo().then((_) {
       if (mounted) _load();
     });
-    _refresh = Timer.periodic(const Duration(seconds: 12), (_) => _load());
-    // Alert worker is separate from desk refresh so it cannot starve Yahoo/API.
-    _alertPing = Timer.periodic(const Duration(seconds: 45), (_) => pingAlertWorker());
+    // 8s desk + alert cadence — server board cache absorbs Yahoo fan-out.
+    _refresh = Timer.periodic(const Duration(seconds: 8), (_) => _load());
+    _alertPing = Timer.periodic(const Duration(seconds: 8), (_) => pingAlertWorker());
   }
 
   @override

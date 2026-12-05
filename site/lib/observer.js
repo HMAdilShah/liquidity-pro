@@ -56,25 +56,42 @@ const HEADERS = { "cache-control": "no-store" };
 
 const RATE_BUCKETS = new Map();
 const RATE_LIMITS = {
-  // Sized for an 8s UI poll plus occasional alert checks on one signed-in desk.
-  alerts: { limit: 40, windowMs: 60_000 },
-  observer_all: { limit: 45, windowMs: 60_000 },
-  observer: { limit: 90, windowMs: 60_000 },
-  dashboard: { limit: 40, windowMs: 60_000 },
-  scanner: { limit: 40, windowMs: 60_000 },
-  backtests: { limit: 12, windowMs: 60_000 },
-  charts: { limit: 120, windowMs: 60_000 },
-  default: { limit: 120, windowMs: 60_000 },
+  // Private desk polls about every 8s; cache below absorbs Yahoo fan-out.
+  alerts: { limit: 20, windowMs: 60_000 },
+  observer_all: { limit: 20, windowMs: 60_000 },
+  observer: { limit: 40, windowMs: 60_000 },
+  dashboard: { limit: 20, windowMs: 60_000 },
+  scanner: { limit: 12, windowMs: 60_000 },
+  backtests: { limit: 4, windowMs: 60_000 },
+  charts: { limit: 60, windowMs: 60_000 },
+  default: { limit: 60, windowMs: 60_000 },
 };
 
 const RESPONSE_CACHE = new Map();
+// 8s board cache keeps alerts sharp on an 8s poll without re-hitting Yahoo every time.
 const RESPONSE_TTL_MS = {
-  orderBoard: 12_000,
-  board: 12_000,
-  alerts: 12_000,
-  dashboard: 12_000,
-  scanner: 12_000,
+  orderBoard: 8_000,
+  board: 8_000,
+  alerts: 8_000,
+  dashboard: 8_000,
+  scanner: 8_000,
 };
+
+const ALLOWED_CORS_ORIGINS = new Set([
+  "https://hmadilshah.github.io",
+  "https://liquidity-pro-785a.apps.grok.bot",
+]);
+
+function corsHeaders(request) {
+  const origin = request && request.headers ? request.headers.get("origin") || "" : "";
+  if (!origin || !ALLOWED_CORS_ORIGINS.has(origin)) return {};
+  return {
+    "access-control-allow-origin": origin,
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+    "access-control-allow-headers": "Content-Type",
+    vary: "Origin",
+  };
+}
 
 function cachedResponse(key, ttlMs, builder) {
   const hit = RESPONSE_CACHE.get(key);
@@ -151,81 +168,78 @@ function rateLimited(route, request) {
 
 export async function handle(request) {
   if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: 204,
-      headers: {
-        "access-control-allow-origin": "*",
-        "access-control-allow-methods": "GET, POST, OPTIONS",
-        "access-control-allow-headers": "Content-Type",
-        "access-control-max-age": "86400",
-        "cache-control": "no-store",
-      },
-    });
+    const headers = {
+      "cache-control": "no-store",
+      "access-control-max-age": "86400",
+      ...corsHeaders(request),
+    };
+    if (!headers["access-control-allow-origin"]) {
+      return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+    }
+    return new Response(null, { status: 204, headers });
   }
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean);
   const api = parts[0] === "api" ? parts.slice(1) : parts;
   try {
-    if (api[0] === "health") return json({ status: "ok", service: "liquiditypro", automated_execution: false, orders_sent: false });
+    if (api[0] === "health") return json({ status: "ok", service: "liquiditypro", automated_execution: false, orders_sent: false }, 200, request);
     const trail = url.searchParams.get("trail") !== "0";
     const requested = url.searchParams.get("style");
     if (requested === "all" && api[0] === "observer" && !api[1]) {
       const limited = rateLimited("observer_all", request);
       if (limited) return limited;
-      return json(await cachedResponse(`orderBoard:${trail}`, RESPONSE_TTL_MS.orderBoard, () => orderBoard(trail)));
+      return json(await cachedResponse(`orderBoard:${trail}`, RESPONSE_TTL_MS.orderBoard, () => orderBoard(trail)), 200, request);
     }
     const style = deskStyle(requested);
     if (api[0] === "dashboard") {
       const limited = rateLimited("dashboard", request);
       if (limited) return limited;
-      return json(await cachedResponse(`dashboard:${trail}`, RESPONSE_TTL_MS.dashboard, () => dashboard(trail)));
+      return json(await cachedResponse(`dashboard:${trail}`, RESPONSE_TTL_MS.dashboard, () => dashboard(trail)), 200, request);
     }
     if (api[0] === "alerts") {
       const limited = rateLimited("alerts", request);
       if (limited) return limited;
-      return json(await cachedResponse(`alerts:${trail}`, RESPONSE_TTL_MS.alerts, () => alerts(trail)));
+      return json(await cachedResponse(`alerts:${trail}`, RESPONSE_TTL_MS.alerts, () => alerts(trail)), 200, request);
     }
     if (api[0] === "observer" && api[1]) {
       const limited = rateLimited("charts", request);
       if (limited) return limited;
-      return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail, style));
+      return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail, style), 200, request);
     }
     if (api[0] === "observer") {
       const limited = rateLimited("observer", request);
       if (limited) return limited;
-      return json(await cachedResponse(`board:${style}:${trail}`, RESPONSE_TTL_MS.board, () => board(trail, style)));
+      return json(await cachedResponse(`board:${style}:${trail}`, RESPONSE_TTL_MS.board, () => board(trail, style)), 200, request);
     }
     if (api[0] === "charts" && api[1]) {
       const limited = rateLimited("charts", request);
       if (limited) return limited;
-      return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail));
+      return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail), 200, request);
     }
     if (api[0] === "scanner") {
       const limited = rateLimited("scanner", request);
       if (limited) return limited;
-      return json(await cachedResponse("scanner", RESPONSE_TTL_MS.scanner, () => scanner()));
+      return json(await cachedResponse("scanner", RESPONSE_TTL_MS.scanner, () => scanner()), 200, request);
     }
     if (request.method === "POST" && api[0] === "backtests") {
       const limited = rateLimited("backtests", request);
       if (limited) return limited;
       const body = await request.json().catch(() => ({}));
-      return json(await runBacktest(body || {}));
+      return json(await runBacktest(body || {}), 200, request);
     }
-    return json({ detail: "Not found" }, 404);
+    return json({ detail: "Not found" }, 404, request);
   } catch (error) {
-    return json({ detail: "The public prices could not be read.", orders_sent: false }, 502);
+    return json({ detail: "The public prices could not be read.", orders_sent: false }, 502, request);
   }
 }
 
-function json(body, status = 200) {
+function json(body, status = 200, request = null) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "content-type": "application/json",
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET, POST, OPTIONS",
-      "access-control-allow-headers": "Content-Type",
       ...HEADERS,
+      ...corsHeaders(request),
     },
   });
 }
@@ -610,74 +624,31 @@ async function fetchYahooVendor(vendor, interval, range, bucketSeconds, cacheKey
   return fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs);
 }
 
-function yahooChartUrl(vendor, interval, range) {
-  return `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=${interval}&range=${range}`;
-}
-
-function yahooProxyUrls(url) {
-  // Browser / GitHub Pages cannot read Yahoo directly (no CORS). Serverless hosts can.
-  return [
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-    `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
-  ];
-}
-
-async function readYahooPayload(response) {
-  const text = await response.text();
-  const trimmed = text.trim();
-  if (trimmed.startsWith("{")) {
-    try {
-      return JSON.parse(trimmed);
-    } catch (_) {
-      return null;
-    }
-  }
-  // allorigins /get wraps the body as { contents: "..." }
+async function fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs) {
+  const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
+  let response;
   try {
-    const wrapped = JSON.parse(trimmed);
-    if (wrapped && typeof wrapped.contents === "string") {
-      return JSON.parse(wrapped.contents);
-    }
-  } catch (_) {
-    return null;
-  }
-  return null;
-}
-
-async function fetchYahooResponse(vendor, interval, range) {
-  const url = yahooChartUrl(vendor, interval, range);
-  try {
-    const response = await fetch(url, {
+    // Server-side / hosted API only — no third-party CORS proxies (privacy).
+    response = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(vendor)}?interval=${interval}&range=${range}`, {
       headers: { "user-agent": "LiquidityPro/0.1" },
       signal: AbortSignal.timeout(12_000),
     });
-    if (response.ok) {
-      const payload = await readYahooPayload(response);
-      if (payload) return payload;
-    }
   } catch (_) {
-    // CORS or network — race browser-safe proxies next.
+    const cached = cache.get(cacheKey);
+    if (cached) return cached.value;
+    cache.set(cacheKey, { at: Date.now(), value: empty });
+    return empty;
   }
-  const proxies = yahooProxyUrls(url);
+  if (!response.ok) {
+    const cached = cache.get(cacheKey);
+    if (cached) return cached.value;
+    cache.set(cacheKey, { at: Date.now(), value: empty });
+    return empty;
+  }
+  let payload;
   try {
-    return await Promise.any(
-      proxies.map(async (proxyUrl) => {
-        const response = await fetch(proxyUrl, { signal: AbortSignal.timeout(20_000) });
-        if (!response.ok) throw new Error(`proxy ${response.status}`);
-        const payload = await readYahooPayload(response);
-        if (!payload) throw new Error("proxy payload");
-        return payload;
-      }),
-    );
+    payload = await response.json();
   } catch (_) {
-    return null;
-  }
-}
-
-async function fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs) {
-  const empty = { bars: [], price: null, status: "unavailable", ageSeconds: null, vendor };
-  const payload = await fetchYahooResponse(vendor, interval, range);
-  if (!payload) {
     const cached = cache.get(cacheKey);
     if (cached) return cached.value;
     cache.set(cacheKey, { at: Date.now(), value: empty });

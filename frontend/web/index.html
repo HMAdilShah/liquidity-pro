@@ -162,7 +162,7 @@
       ping: function () {
         if (!("serviceWorker" in navigator)) return;
         var now = Date.now();
-        if (now - (window.liquidityAlerts._lastPing || 0) < 20000) return;
+        if (now - (window.liquidityAlerts._lastPing || 0) < 8000) return;
         window.liquidityAlerts._lastPing = now;
         var controller = navigator.serviceWorker.controller;
         if (controller) controller.postMessage({ type: "check" });
@@ -258,7 +258,7 @@
         return;
       }
       try {
-        var registration = await navigator.serviceWorker.register("sw.js", { type: "module", scope: "./" });
+        var registration = await navigator.serviceWorker.register("sw.js", { scope: "./" });
         await navigator.serviceWorker.ready;
         if (!navigator.serviceWorker.controller) {
           if (!sessionStorage.getItem("liquiditypro-sw")) {
@@ -268,7 +268,7 @@
           }
         }
         if (registration && registration.active) {
-          // no-op: worker already claimed
+          // Worker claimed; Flutter can call /api next.
         }
       } catch (error) {}
       loadFlutter();

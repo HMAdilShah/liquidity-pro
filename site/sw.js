@@ -1,6 +1,5 @@
-import { handle as handleApi } from "./lib/observer.js";
-
 const DB = "liquiditypro-alerts";
+const LIVE_API = "https://liquidity-pro-785a.apps.grok.bot";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -10,28 +9,39 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-// GitHub Pages is static: answer /api/* inside this worker so desks keep working.
-// Chrome also needs a fetch handler for installability.
+function isGitHubPages() {
+  return String(self.location.hostname || "").endsWith("github.io");
+}
+
+// Chrome needs a fetch handler for installability.
+// On Grok hosting, /api goes to the real serverless Yahoo path (sharp, no third-party proxy).
+// On GitHub Pages, /api is forwarded to the live Grok API so desks/alerts stay on-time.
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   const path = url.pathname;
   const apiIndex = path.indexOf("/api/");
   if (apiIndex !== -1) {
-    const apiPath = path.slice(apiIndex);
-    const request = new Request(`${url.origin}${apiPath}${url.search}`, {
-      method: event.request.method,
-      headers: event.request.headers,
-      body: event.request.method === "GET" || event.request.method === "HEAD" ? undefined : event.request.clone().body,
-    });
-    event.respondWith(
-      handleApi(request).catch(
-        () =>
-          new Response(JSON.stringify({ detail: "The public prices could not be read.", orders_sent: false }), {
-            status: 502,
-            headers: { "content-type": "application/json", "cache-control": "no-store" },
-          }),
-      ),
-    );
+    if (isGitHubPages()) {
+      const apiPath = path.slice(apiIndex);
+      const target = `${LIVE_API}${apiPath}${url.search}`;
+      event.respondWith(
+        fetch(target, {
+          method: event.request.method,
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: event.request.method === "GET" || event.request.method === "HEAD" ? undefined : event.request.clone().body,
+          credentials: "omit",
+          cache: "no-store",
+        }).catch(
+          () =>
+            new Response(JSON.stringify({ detail: "The live desk API could not be reached.", orders_sent: false }), {
+              status: 502,
+              headers: { "content-type": "application/json", "cache-control": "no-store" },
+            }),
+        ),
+      );
+      return;
+    }
+    event.respondWith(fetch(event.request));
     return;
   }
   event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
