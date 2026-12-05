@@ -8,6 +8,11 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Chrome requires a fetch handler for the page to be installable as an app.
+self.addEventListener("fetch", (event) => {
+  event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
+});
+
 function openStore() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB, 1);

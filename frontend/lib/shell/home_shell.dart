@@ -315,14 +315,25 @@ class _HomeShellState extends State<HomeShell> {
   Widget _appDownloads() {
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: OutlinedButton.icon(
-        onPressed: () async {
-          final message = await installOnMac();
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-        },
-        icon: const Icon(Icons.laptop_mac, size: 18),
-        label: const Text('Install on Mac'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          OutlinedButton.icon(
+            onPressed: () async {
+              final message = await installOnMac();
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+            },
+            icon: const Icon(Icons.install_desktop, size: 18),
+            label: const Text('Install desktop app'),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Chrome: menu ⋮ → Cast, save, and share → Install page… after you are signed in. Safari Mac: File → Add to Dock.',
+            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+            textAlign: TextAlign.center,
+          ),
+        ],
       ),
     );
   }

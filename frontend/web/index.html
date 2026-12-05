@@ -42,20 +42,20 @@
         if (window.matchMedia("(display-mode: standalone)").matches) {
           return "LiquidityPro is already installed on this device.";
         }
-        if (!this.prompt) {
-          return "On Mac: in Safari choose File → Add to Dock. In Chrome or Edge, use the install icon in the address bar.";
+        if (this.prompt) {
+          var prompt = this.prompt;
+          this.prompt = null;
+          await prompt.prompt();
+          var result = await prompt.userChoice;
+          return result.outcome === "accepted"
+            ? "LiquidityPro is being installed."
+            : "Installation was cancelled.";
         }
-        var prompt = this.prompt;
-        this.prompt = null;
-        await prompt.prompt();
-        var result = await prompt.userChoice;
-        return result.outcome === "accepted"
-          ? "LiquidityPro is being installed."
-          : "Installation was cancelled.";
+        return "In Chrome: open the menu (⋮) → Cast, save, and share → Install page…  Or look for the install icon in the address bar after you are signed in. On Safari Mac: File → Add to Dock.";
       }
     };
     window.addEventListener("beforeinstallprompt", function (event) {
-      event.preventDefault();
+      // Keep Chrome's address-bar install icon visible; still store the event for the Install button.
       window.liquidityInstaller.prompt = event;
     });
     window.liquidityAlerts = {
