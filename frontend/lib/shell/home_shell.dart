@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api_client.dart';
 import '../core/install_app.dart';
+import '../core/watch_mode.dart';
 import '../features/home_page.dart';
 import '../notifications/browser_notice.dart';
 
@@ -29,6 +30,8 @@ class _HomeShellState extends State<HomeShell> {
   };
   bool _weekendSession = true;
   bool _chartVisible = true;
+  bool _alwaysOn = false;
+  String _watchNote = '';
   String _sound = 'siren';
 
   static const _sounds = [
@@ -65,15 +68,18 @@ class _HomeShellState extends State<HomeShell> {
     }
     _weekendSession = prefs.getBool('weekend-session') ?? true;
     _chartVisible = prefs.getBool('chart-visible') ?? true;
+    _alwaysOn = prefs.getBool('always-on-watch') ?? false;
     final raw = prefs.getString('desk-enabled');
     if (!mounted) return;
     if (raw == null || raw.isEmpty) {
       setState(() {});
+      if (_alwaysOn) await _applyAlwaysOn(true, persist: false);
       return;
     }
     final decoded = jsonDecode(raw);
     if (decoded is! Map) {
       if (mounted) setState(() {});
+      if (_alwaysOn) await _applyAlwaysOn(true, persist: false);
       return;
     }
     setState(() {
@@ -82,6 +88,7 @@ class _HomeShellState extends State<HomeShell> {
         if (value is bool) _enabled[desk.$1] = value;
       }
     });
+    if (_alwaysOn) await _applyAlwaysOn(true, persist: false);
   }
 
   Future<void> _setEnabled(String id, bool value) async {
@@ -114,6 +121,37 @@ class _HomeShellState extends State<HomeShell> {
     playReadySound(id);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('alert-sound', id);
+  }
+
+  Future<void> _applyAlwaysOn(bool value, {bool persist = true}) async {
+    Map<String, Object?> status;
+    if (value) {
+      await enableBackgroundAlerts();
+      status = await startAlwaysOnWatch();
+    } else {
+      status = stopAlwaysOnWatch();
+    }
+    final permission = status['permission']?.toString() ?? 'default';
+    final awake = status['awake'] == true;
+    final standalone = status['standalone'] == true;
+    final note = !value
+        ? 'Always-on watch is off.'
+        : permission != 'granted'
+            ? 'Turn on Allow alerts, keep LiquidityPro open, and stop the laptop from sleeping.'
+            : awake
+                ? (standalone
+                    ? 'Watching. Desk is installed, screen wake lock is on, checks every 8s.'
+                    : 'Watching. Install on Mac and keep this window open; also stop laptop sleep.')
+                : 'Watching checks are on, but wake lock needs this window visible. Keep LiquidityPro open and stop laptop sleep.';
+    if (!mounted) return;
+    setState(() {
+      _alwaysOn = value;
+      _watchNote = note;
+    });
+    if (persist) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('always-on-watch', value);
+    }
   }
 
   @override
@@ -188,6 +226,7 @@ class _HomeShellState extends State<HomeShell> {
           ),
           _weekendSwitch(compact: true),
           _chartSwitch(compact: true),
+          _alwaysOnSwitch(compact: true),
           _soundPicker(),
           if (kIsWeb) _appDownloads(),
         ],
@@ -211,10 +250,43 @@ class _HomeShellState extends State<HomeShell> {
           for (final desk in _strategyDesks) _deskSwitch(desk.$1, desk.$2),
           _weekendSwitch(),
           _chartSwitch(),
+          _alwaysOnSwitch(),
           _soundPicker(),
           if (kIsWeb) _appDownloads(),
         ],
       ),
+    );
+  }
+
+  Widget _alwaysOnSwitch({bool compact = false}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text(compact ? 'Always on' : 'Always-on watch'),
+          subtitle: compact
+              ? null
+              : const Text('Keep LiquidityPro open, stop laptop sleep, get desktop sirens'),
+          value: _alwaysOn,
+          onChanged: (value) => _applyAlwaysOn(value),
+        ),
+        if (!compact) ...[
+          Text(
+            _watchNote.isEmpty
+                ? 'Browsers cannot alert every few seconds if LiquidityPro is fully quit. Leave the installed app open and prevent sleep.'
+                : _watchNote,
+            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Mac: System Settings → Battery → Options → Prevent automatic sleeping on power adapter. Also Allow alerts once.',
+            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+          ),
+          const SizedBox(height: 8),
+        ],
+      ],
     );
   }
 

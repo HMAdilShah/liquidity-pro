@@ -1318,12 +1318,12 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 6),
               Text(
                 _alertPermission == 'granted'
-                    ? 'Ready trades now use a long siren by default, refresh about every 8 seconds, and stick on screen until you tap them. Keep the desk open or installed for the fastest alerts.'
-                    : 'Allow alerts once. Ready trades then use a long siren and a sticky notification, including after this tab is closed.',
+                    ? 'Ready trades use a long siren, refresh about every 8 seconds, and stick until you tap them.'
+                    : 'Allow alerts once. Ready trades then use a long siren and a sticky desktop notification.',
               ),
               const SizedBox(height: 6),
               const Text(
-                'WhatsApp alerts need a paid Business API (usually a few cents per message). Say if you want that wired next.',
+                'To avoid missing trades: Install on Mac, turn on Always-on watch, keep LiquidityPro open, and stop the laptop from sleeping. If the app is fully quit, the browser cannot wake itself every few seconds. WhatsApp can cover that gap but needs a paid Business API.',
                 style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
               ),
               const SizedBox(height: 10),
