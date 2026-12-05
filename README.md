@@ -58,14 +58,12 @@ The published web desk does not ship an APK. To build a local Android shell your
 
 The APK is written only to `frontend/build/app/outputs/flutter-apk/app-release.apk`. Android needs the SDK and accepted licenses. The shell loads the published private desk, so an installed copy receives dashboard updates without reinstalling.
 
-## GitHub Pages (https://hmadilshah.github.io/)
+## GitHub Pages (https://hmadilshah.github.io/liquidity-pro-webapp/)
 
-The `site/` build can be published to the HMAdilShah user site. On `github.io`, the service worker forwards `/api/*` to the live Grok desk API (direct Yahoo there — no third-party proxy). Sharp 8s alerts stay on that API.
+The `site/` build publishes to the public `HMAdilShah/liquidity-pro-webapp` project site. On `github.io`, the service worker runs the desk API locally (Yahoo + Pages-only read relay) with stale-while-revalidate caching and a hard Yahoo concurrency gate. Sharp 8s alerts stay on that local API — no private Grok proxy required.
 
-1. Create a **public** repository named exactly `HMAdilShah.github.io` (no README).
-2. Grant it to the Cursor GitHub App.
-3. Set the Grok app visibility to **Public** in Publish Settings so the Pages site can read prices/alerts (private Grok gates block cross-origin API).
-4. Run:
+1. Keep the **public** repository `HMAdilShah/liquidity-pro-webapp` with Pages enabled (GitHub Actions).
+2. Run:
 
 ```bash
 ./scripts/build_release.sh

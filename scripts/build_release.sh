@@ -14,7 +14,7 @@ python3 "$root/scripts/generate_app_icons.py"
 (
   cd "$frontend"
   flutter pub get
-  flutter build web --pwa-strategy=none --web-resources-cdn --no-wasm-dry-run --base-href /
+  flutter build web --pwa-strategy=none --web-resources-cdn --no-wasm-dry-run --base-href "${BASE_HREF:-/}"
   # APK is optional for workstation builds; skip when ANDROID_HOME is unset.
   if command -v flutter >/dev/null && [ -n "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ]; then
     flutter build apk --release || true
