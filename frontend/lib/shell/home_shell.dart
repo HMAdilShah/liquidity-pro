@@ -29,12 +29,13 @@ class _HomeShellState extends State<HomeShell> {
   };
   bool _weekendSession = true;
   bool _chartVisible = true;
-  String _sound = 'chime';
+  String _sound = 'siren';
 
   static const _sounds = [
-    ('chime', 'Chime', 'Two clear notes'),
+    ('siren', 'Siren', 'Long airport-style danger alarm'),
     ('bell', 'Bell', 'One long bell'),
     ('rise', 'Rise', 'Three notes going up'),
+    ('chime', 'Chime', 'Two clear notes'),
     ('knock', 'Knock', 'Two soft taps'),
     ('calm', 'Calm', 'A quiet pair of tones'),
   ];

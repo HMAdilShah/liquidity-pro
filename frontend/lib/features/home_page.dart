@@ -19,7 +19,7 @@ class HomePage extends StatefulWidget {
     this.enabled = const {'liquidity', 'price', 'swing', 'position'},
     this.weekendSession = true,
     this.chartVisible = true,
-    this.alertSound = 'chime',
+    this.alertSound = 'siren',
   });
 
   final LiquidityApi api;
@@ -64,17 +64,17 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _alertPermission = alertPermission();
-    configureReadyAlerts(widget.enabled, widget.weekendSession);
+    configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
     _loadTodo().then((_) {
       if (mounted) _load();
     });
-    _refresh = Timer.periodic(const Duration(seconds: 20), (_) => _load());
+    _refresh = Timer.periodic(const Duration(seconds: 8), (_) => _load());
   }
 
   @override
   void didUpdateWidget(HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    configureReadyAlerts(widget.enabled, widget.weekendSession);
+    configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
     if (oldWidget.weekendSession != widget.weekendSession) {
       _selected = null;
       _chart = null;
@@ -105,7 +105,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _load() async {
-    configureReadyAlerts(widget.enabled, widget.weekendSession);
+    configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
     pingAlertWorker();
     try {
       final trail = _trail ? '1' : '0';
@@ -236,14 +236,31 @@ class _HomePageState extends State<HomePage> {
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
     var play = false;
+    Map<String, dynamic>? firstNew;
     for (final row in rows) {
       if (!_showInList(row)) continue;
       final id = _tradeId(row);
       if (_heard.contains(id)) continue;
       _heard.add(id);
       play = true;
+      firstNew ??= row;
     }
-    if (_heardReady && play) playReadySound(widget.alertSound);
+    if (_heardReady && play) {
+      playReadySound(widget.alertSound);
+      Future<void>.delayed(const Duration(seconds: 13), () {
+        if (!mounted) return;
+        playReadySound(widget.alertSound);
+      });
+      if (firstNew != null) {
+        final action = firstNew['action']?.toString() ?? 'Plan';
+        final symbol = firstNew['instrument_id']?.toString() ?? '';
+        showSignalNotice(
+          'Ready $action $symbol',
+          'Entry ${firstNew['entry']}  SL ${firstNew['stop']}  TP1 ${firstNew['tp1']}  TP2 ${firstNew['tp2']}  TP3 ${firstNew['tp3']}',
+          _tradeId(firstNew),
+        );
+      }
+    }
     _heardReady = true;
   }
 
@@ -1301,8 +1318,13 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 6),
               Text(
                 _alertPermission == 'granted'
-                    ? 'A ready buy or sell plays a sound and stays on after you close this tab.'
-                    : 'Allow alerts once. A ready buy or sell then plays a sound, including after this tab is closed.',
+                    ? 'Ready trades now use a long siren by default, refresh about every 8 seconds, and stick on screen until you tap them. Keep the desk open or installed for the fastest alerts.'
+                    : 'Allow alerts once. Ready trades then use a long siren and a sticky notification, including after this tab is closed.',
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'WhatsApp alerts need a paid Business API (usually a few cents per message). Say if you want that wired next.',
+                style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
               ),
               const SizedBox(height: 10),
               if (_alertPermission != 'granted')

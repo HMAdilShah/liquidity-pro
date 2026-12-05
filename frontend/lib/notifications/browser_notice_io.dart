@@ -6,8 +6,8 @@ String alertPermission() => 'unsupported';
 
 void pingAlertWorker() {}
 
-void configureReadyAlerts(Set<String> enabled, bool weekendSession) {}
+void configureReadyAlerts(Set<String> enabled, bool weekendSession, [String sound = 'siren']) {}
 
-void playReadySound([String name = 'chime']) {}
+void playReadySound([String name = 'siren']) {}
 
-void showSignalNotice(String title, String body) {}
+void showSignalNotice(String title, String body, [String tag = 'liquiditypro-ready']) {}

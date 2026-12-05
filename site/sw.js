@@ -48,7 +48,7 @@ function percent(level, entry) {
 
 function isWeekendPkt() {
   const pkt = new Date(Date.now() + 5 * 60 * 60 * 1000);
-  return pkt.getUTCDay() === 0 || pkt.getUTCDay() === 6;
+  return pkt.getUTCDay() == 0 || pkt.getUTCDay() == 6;
 }
 
 function isReadyNow(alert, config) {
@@ -65,6 +65,13 @@ function isReadyNow(alert, config) {
   return alert.action === "BUY" || alert.action === "SELL";
 }
 
+async function tellClientsToPlay(sound) {
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  for (const client of clients) {
+    client.postMessage({ type: "play-alert", sound: sound || "siren" });
+  }
+}
+
 async function checkSignals() {
   const response = await fetch("/api/alerts", { cache: "no-store" });
   if (!response.ok) return;
@@ -74,6 +81,7 @@ async function checkSignals() {
   const config = (await read(db, "meta", "config")) || {
     enabled: ["liquidity", "price", "swing", "position"],
     weekendSession: true,
+    sound: "siren",
   };
   const visible = alerts.filter((alert) => isReadyNow(alert, config));
   const seeded = await read(db, "meta", "seeded");
@@ -89,12 +97,15 @@ async function checkSignals() {
     await write(db, "seen", alert.id, true);
     const title = `${alert.action || "Plan"} ${alert.instrument_id || ""}`.trim();
     const body = `Appeared ${alert.appeared_label || ""}. Entry ${alert.entry}  SL ${alert.stop}${percent(alert.stop, alert.entry)}  TP1 ${alert.tp1}${percent(alert.tp1, alert.entry)}  TP2 ${alert.tp2}${percent(alert.tp2, alert.entry)}  TP3 ${alert.tp3}${percent(alert.tp3, alert.entry)}`;
+    await tellClientsToPlay(config.sound || "siren");
     await self.registration.showNotification(`Ready ${title}`, {
       body,
       tag: alert.id,
       renotify: true,
       silent: false,
-      data: { url: "/" },
+      requireInteraction: true,
+      vibrate: [300, 120, 300, 120, 300, 120, 600, 200, 600, 200, 600],
+      data: { url: "/", sound: config.sound || "siren" },
     });
   }
 }
@@ -110,6 +121,7 @@ self.addEventListener("message", (event) => {
       await write(db, "meta", "config", {
         enabled: Array.isArray(event.data.enabled) ? event.data.enabled : [],
         weekendSession: Boolean(event.data.weekendSession),
+        sound: event.data.sound || "siren",
       });
       await checkSignals();
     })());
