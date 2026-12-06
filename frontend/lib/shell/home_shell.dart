@@ -27,6 +27,7 @@ class _HomeShellState extends State<HomeShell> {
     'price': true,
     'swing': true,
     'breakout': true,
+    'trendline': true,
     'position': true,
   };
   bool _weekendSession = true;
@@ -51,6 +52,7 @@ class _HomeShellState extends State<HomeShell> {
     ('price', 'Price action', 'Engulfing after a push'),
     ('swing', 'Swing trades', 'Pullback to the trend swing'),
     ('breakout', 'Breakout', 'Compression then displacement'),
+    ('trendline', 'Trendline', 'Touch and reclaim with high win rate'),
     ('position', 'Position trades', '3–6 month EMA20 hold'),
   ];
 
@@ -381,6 +383,7 @@ class _HomeShellState extends State<HomeShell> {
             'price' => 'Price',
             'swing' => 'Swing',
             'breakout' => 'Breakout',
+            'trendline' => 'Trendline',
             'position' => 'Position',
             _ => 'Liquidity',
           }
