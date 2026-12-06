@@ -382,7 +382,7 @@ class _HomePageState extends State<HomePage> {
       return 'Quotes are still catching up ($unavailable of $total pairs unavailable). Ready tickets appear when a setup clears the accuracy gates.';
     }
     if (gated > 0) {
-      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate 58%+/62%, RR, risk, quote, or expectancy). Open a desk to see which pairs were held back.';
+      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate, recent form, RR ≥ 1.25, risk, live quote, or expectancy). Open a desk to see which pairs were held back.';
     }
     if (unavailable > 0) {
       return 'No fresh trade is ready. $unavailable pair${unavailable == 1 ? '' : 's'} still catching quotes; others have no setup that clears the gates.';
@@ -1025,23 +1025,38 @@ class _HomePageState extends State<HomePage> {
           const Text('Strategy win rates', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
           const SizedBox(height: 4),
           Text(
-            'Live track record on the watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), a live quote, and RR ≥ 1.2.',
-            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+            'Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ WR (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), recent form, live quote, RR ≥ 1.25, and positive expectancy.',
+            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           for (final row in ranked) _strategyRateRow(row),
-          const SizedBox(height: 10),
-          Text(
-            '$label leads at ${_rate(best['win_rate'])} across ${pretty(best['closed_trades'])} closed trades. \$1,000 compounded finishes at ${pretty(best['account_end'])}.',
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Stops ${pretty(best['sl_hit'])} · targets ${pretty(best['tp_hit'])} · TP1 ${pretty(best['tp1_hit'])} · TP2 ${pretty(best['tp2_hit'])} · TP3 ${pretty(best['tp3_hit'])} · expectancy ${pretty(best['expectancy'])} · max DD ${_fraction(best['max_drawdown_fraction'])}',
-            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF07111F),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFD4A853).withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '$label leads at ${_rate(best['win_rate'])}',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${pretty(best['closed_trades'])} closed · \$1,000 → ${pretty(best['account_end'])} · avg ${pretty(best['expectancy'])}% · max DD ${_fraction(best['max_drawdown_fraction'])}',
+                  style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 8),
           const Text(
-            'Yahoo Finance prices, not Exness quotes. Overlapping trades each use the full account for comparison only — not a profit promise. No order is sent.',
+            'Yahoo Finance prices, not Exness quotes. Comparison only — not a profit promise. No order is sent.',
             style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
           ),
           const SizedBox(height: 10),
@@ -1088,35 +1103,51 @@ class _HomePageState extends State<HomePage> {
                     ? 'clears ready gate'
                     : 'below ${(gate * 100).round()}% ready gate';
     final expectText = expectancy is num ? ' · avg ${pretty(expectancy)}%' : '';
+    final progress = rate is num ? (rate / gate).clamp(0.0, 1.0) : 0.0;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
         decoration: BoxDecoration(
           color: const Color(0xFF0A1A2A),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(color: tone.withValues(alpha: 0.45)),
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                  Text(
-                    wins == null
-                        ? '$closed closed · $status$expectText'
-                        : '$wins wins / $closed closed · $status$expectText',
-                    style: TextStyle(color: tone, fontSize: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                      Text(
+                        wins == null
+                            ? '$closed closed · $status$expectText'
+                            : '$wins wins / $closed closed · $status$expectText',
+                        style: TextStyle(color: tone, fontSize: 12),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                Text(
+                  _rate(rate),
+                  style: TextStyle(color: tone, fontSize: 22, fontWeight: FontWeight.w800),
+                ),
+              ],
             ),
-            Text(
-              _rate(rate),
-              style: TextStyle(color: tone, fontSize: 22, fontWeight: FontWeight.w800),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: pending || closed == 0 ? null : progress,
+                minHeight: 5,
+                backgroundColor: const Color(0xFF13273A),
+                color: tone,
+              ),
             ),
           ],
         ),
@@ -1135,6 +1166,14 @@ class _HomePageState extends State<HomePage> {
       final rightRate = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
       final rateOrder = rightRate.compareTo(leftRate);
       if (rateOrder != 0) return rateOrder;
+      final leftRr = a['rr1'] is num ? (a['rr1'] as num).toDouble() : -1;
+      final rightRr = b['rr1'] is num ? (b['rr1'] as num).toDouble() : -1;
+      final rrOrder = rightRr.compareTo(leftRr);
+      if (rrOrder != 0) return rrOrder;
+      final leftExp = a['expectancy'] is num ? (a['expectancy'] as num).toDouble() : -999;
+      final rightExp = b['expectancy'] is num ? (b['expectancy'] as num).toDouble() : -999;
+      final expOrder = rightExp.compareTo(leftExp);
+      if (expOrder != 0) return expOrder;
       final left = DateTime.tryParse(a['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
       final right = DateTime.tryParse(b['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
       return right.compareTo(left);
@@ -1178,34 +1217,30 @@ class _HomePageState extends State<HomePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(_isHome ? 'Home · Ready to place · ${available.length}' : 'Ready to place · ${available.length}', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+        Text(
+          _isHome ? 'Home · Ready to place · ${available.length}' : 'Ready to place · ${available.length}',
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.2),
+        ),
         const SizedBox(height: 4),
-        Text('$scope ${since == null ? '' : 'Cleared at $since. '}Highest win rate first, then newest. Invalid trades leave automatically.'),
+        Text(
+          '$scope ${since == null ? '' : 'Cleared at $since. '}Sorted by win rate, then RR, then expectancy.',
+          style: const TextStyle(color: Color(0xFF8B98A5), height: 1.35),
+        ),
         const SizedBox(height: 8),
         Wrap(
           spacing: 6,
           runSpacing: 6,
           children: [
-            if (_isHome) const StatusPill(label: 'HOME · ALL DESKS', tone: 'live'),
-            if (widget.enabled.contains('liquidity')) const StatusPill(label: 'LIQUIDITY ON', tone: 'live'),
-            if (widget.enabled.contains('price')) const StatusPill(label: 'PRICE ACTION ON', tone: 'live'),
-            if (widget.enabled.contains('swing')) const StatusPill(label: 'SWING ON', tone: 'live'),
-            if (widget.enabled.contains('breakout')) const StatusPill(label: 'BREAKOUT ON', tone: 'live'),
-            if (widget.enabled.contains('trendline')) const StatusPill(label: 'TRENDLINE ON', tone: 'live'),
-            if (widget.enabled.contains('position')) const StatusPill(label: 'POSITION ON', tone: 'live'),
+            StatusPill(label: _isHome ? '${widget.enabled.length} DESKS ON' : (widget.style).toUpperCase(), tone: 'live'),
             if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
+            const StatusPill(label: 'RR ≥ 1.25', tone: 'wait'),
           ],
         ),
         const SizedBox(height: 8),
         const Panel(
-          child: Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            children: [
-              Text('Step 1: Copy ticket', style: TextStyle(fontWeight: FontWeight.w700)),
-              Text('Step 2: Place order in your broker'),
-              Text('Step 3: Tap Placed here'),
-            ],
+          child: Text(
+            '1 · Copy ticket   →   2 · Place in broker   →   3 · Tap Placed',
+            style: TextStyle(fontWeight: FontWeight.w600, letterSpacing: 0.2),
           ),
         ),
         const SizedBox(height: 8),
@@ -1213,13 +1248,20 @@ class _HomePageState extends State<HomePage> {
           alignment: Alignment.centerLeft,
           child: OutlinedButton(
             onPressed: _orders.isEmpty && _clearedAt != null ? null : _clearFromNow,
-            child: const Text('Clear'),
+            child: const Text('Clear board'),
           ),
         ),
         const SizedBox(height: 8),
         if (available.isEmpty)
           Panel(
-            child: Text(_emptyReadyCopy()),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Nothing ready yet', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                const SizedBox(height: 6),
+                Text(_emptyReadyCopy(), style: const TextStyle(color: Color(0xFF8B98A5), height: 1.35)),
+              ],
+            ),
           ),
         ...cards,
         const SizedBox(height: 10),
@@ -1326,115 +1368,179 @@ class _HomePageState extends State<HomePage> {
     final updateAim = row['manage_aim'] ?? row['tp2'];
     final updateTitle = stage == 'aim_tp3' ? 'Move the stop to TP1' : 'Move the stop to break even';
     final selected = row['instrument_id']?.toString() == _selected && (row['style']?.toString() ?? widget.style) == widget.style;
+    final action = row['action']?.toString();
+    final actionColor = action == 'BUY' ? const Color(0xFF3DD68C) : action == 'SELL' ? const Color(0xFFFF5D73) : const Color(0xFFE6B35A);
+    final rr = row['rr1'];
+    final quote = row['quote_status']?.toString() ?? row['data_status']?.toString() ?? '';
     return Padding(
-      padding: EdgeInsets.only(bottom: pad ? 6 : 0),
+      padding: EdgeInsets.only(bottom: pad ? 8 : 0),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: selected ? const Color(0xFFD4A853) : Colors.transparent, width: 2),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: selected ? const Color(0xFFD4A853) : actionColor.withValues(alpha: 0.35), width: selected ? 2 : 1),
         ),
         child: Panel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            StatusPill(label: actionLabel(action), tone: actionTone(action)),
+                            Text(
+                              '${row['instrument_id']}',
+                              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+                            ),
+                            if (needs) const StatusPill(label: 'UPDATE SL', tone: 'wait'),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}${rr is num ? ' · RR ${rr.toStringAsFixed(2)}' : ''}${quote.isEmpty ? '' : ' · $quote'}',
+                          style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12),
+                        ),
+                        Text(_appearedLabel(row), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+                        if (row['style'] == 'liquidity' && row['heat_touches'] != null)
+                          Text(_touchLine(row['heat_touches']), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    _rate(row['win_rate']),
+                    style: TextStyle(color: actionColor, fontSize: 26, fontWeight: FontWeight.w800),
+                  ),
+                ],
+              ),
+              if (needs) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2A2416),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFD4A853)),
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Ready to place ${actionLabel(row['action']?.toString())} ${row['instrument_id']}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 4),
-                      StatusPill(label: actionLabel(row['action']?.toString()), tone: actionTone(row['action']?.toString())),
-                      const SizedBox(height: 4),
-                      Text('${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}', style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12)),
-                      Text(_appearedLabel(row), style: const TextStyle(fontSize: 13)),
-                      if (row['style'] == 'liquidity' && row['heat_touches'] != null)
-                        Text(_touchLine(row['heat_touches']), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+                      Text(updateTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 6),
+                      _copyButton('New SL', updateStop, const Color(0xFFFF5D73), entry: row['entry'], action: action),
+                      _copyButton('Next TP', updateAim, const Color(0xFF3DD68C), entry: row['entry'], action: action),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: () => _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'be'),
+                          child: const Text('SL updated'),
+                        ),
+                      ),
                     ],
                   ),
                 ),
-                if (needs) const Text('Update', style: TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700)),
               ],
-            ),
-            if (needs) ...[
               const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF2A2416),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: const Color(0xFFD4A853)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              if (status == 'open') ...[
+                Row(
                   children: [
-                    Text(updateTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 6),
-                    _copyButton('New SL', updateStop, const Color(0xFFFF5D73), entry: row['entry'], action: row['action']?.toString()),
-                    _copyButton('Next TP', updateAim, const Color(0xFF3DD68C), entry: row['entry'], action: row['action']?.toString()),
-                    const SizedBox(height: 6),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: () => _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'be'),
-                        child: const Text('SL updated'),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () => _copyTicket(row),
+                        icon: const Icon(Icons.copy, size: 16),
+                        label: const Text('Copy ticket'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Placed'))),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _openTrade(row),
+                        child: const Text('Chart'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _rejectTrade(id),
+                        child: const Text('Reject'),
                       ),
                     ),
                   ],
                 ),
-              ),
-            ],
-            const SizedBox(height: 6),
-            if (status == 'open') ...[
-              Row(
+                const SizedBox(height: 8),
+              ],
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
                 children: [
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: () => _copyTicket(row),
-                      icon: const Icon(Icons.copy, size: 16),
-                      label: const Text('Step 1 · Copy ticket'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Step 3 · Placed'))),
+                  _levelChip('Entry', row['entry'], const Color(0xFFD4A853)),
+                  _levelChip('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: action),
+                  _levelChip('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: action),
+                  _levelChip('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: action),
+                  _levelChip('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: action),
                 ],
               ),
-              const SizedBox(height: 6),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: () => _openTrade(row),
-                  child: const Text('Step 2 · Open chart'),
+              const SizedBox(height: 4),
+              if (status != 'open')
+                Row(
+                  children: [
+                    Expanded(child: Text(status == 'tp2' ? 'Stop is at TP1. Aim at TP3.' : status == 'tp1' ? 'Stop is at entry. Aim at TP2.' : 'Order is placed. Stop stays until TP1.')),
+                    TextButton(onPressed: () => _setTodo(id, 'open'), child: const Text('Clear')),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 6),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton(
-                  onPressed: () => _rejectTrade(id),
-                  child: const Text('Reject · stop alerts for this ticket'),
-                ),
-              ),
-              const SizedBox(height: 6),
             ],
-            _copyButton('Entry', row['entry'], const Color(0xFFD4A853)),
-            _copyButton('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: row['action']?.toString()),
-            _copyButton('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: row['action']?.toString()),
-            _copyButton('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: row['action']?.toString()),
-            _copyButton('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: row['action']?.toString()),
-            const SizedBox(height: 6),
-            if (status != 'open')
-              Row(
-                children: [
-                  Expanded(child: Text(status == 'tp2' ? 'Stop is at TP1. Aim at TP3.' : status == 'tp1' ? 'Stop is at entry. Aim at TP2.' : 'Order is placed. Stop stays until TP1.')),
-                  TextButton(onPressed: () => _setTodo(id, 'open'), child: const Text('Clear')),
-                ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _levelChip(String name, Object? price, Color color, {Object? entry, String? action}) {
+    final text = _copyPrice(price);
+    final result = _resultLabel(price, entry, action);
+    return InkWell(
+      onTap: text.isEmpty ? null : () => _copyLevel(name, price),
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        constraints: const BoxConstraints(minWidth: 96),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF07111F),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: color.withValues(alpha: 0.55)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w700, fontSize: 11)),
+            Text(text.isEmpty ? '—' : text, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+            if (result.isNotEmpty)
+              Text(
+                result,
+                style: TextStyle(
+                  color: result.startsWith('Win') ? const Color(0xFF3DD68C) : color,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
           ],
         ),
-      ),
       ),
     );
   }

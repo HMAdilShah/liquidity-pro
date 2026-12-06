@@ -53,6 +53,22 @@ class _LiquidityAppState extends State<LiquidityApp> {
         appBarTheme: const AppBarTheme(backgroundColor: Color(0xFF081827), foregroundColor: Color(0xFFE8F1F8)),
         navigationRailTheme: const NavigationRailThemeData(backgroundColor: Color(0xFF081827)),
         dividerColor: const Color(0xFF1B3A55),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            foregroundColor: const Color(0xFF07111F),
+            backgroundColor: gold,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xFFE8F1F8),
+            side: const BorderSide(color: Color(0xFF1B3A55)),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
       ),
       home: !kIsWeb && defaultTargetPlatform == TargetPlatform.android
           ? const PhoneDesk()
