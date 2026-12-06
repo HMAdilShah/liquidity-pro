@@ -143,13 +143,36 @@ class _HomePageState extends State<HomePage> {
       Map<String, dynamic> comparison = _comparison ?? const {};
       final fullUniverse = _isHome;
       if (_isHome) {
+        // Prices first: liquidity desk is fast and must not wait on style=all.
+        Map<String, dynamic>? liquidity;
         try {
-          comparison = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+          liquidity = await widget.api.getJson(
+            '/api/observer?trail=$trail&style=liquidity',
+            timeout: const Duration(seconds: 35),
+          );
         } on ApiException {
-          // Fall back to a single desk so Home still shows prices if the full scan is busy.
-          final liquidity = await widget.api.getJson('/api/observer?trail=$trail&style=liquidity');
+          liquidity = null;
+        }
+        Map<String, dynamic>? all;
+        try {
+          all = await widget.api.getJson(
+            '/api/observer?style=all&trail=$trail',
+            timeout: const Duration(seconds: 45),
+          );
+        } on ApiException {
+          all = null;
+        }
+        if (all == null && liquidity == null) {
+          throw ApiException('Home could not reach Yahoo prices for the watched pairs.');
+        }
+        if (all != null) {
           comparison = {
-            ...liquidity,
+            ...all,
+            'quotes': all['quotes'] ?? liquidity?['quotes'] ?? liquidity?['rows'] ?? all['rows'],
+          };
+        } else {
+          comparison = {
+            ...liquidity!,
             'strategies': (_comparison?['strategies'] as List?) ?? const [],
             'strategy_totals': _comparison?['strategy_totals'],
             'total_win_rate': _comparison?['total_win_rate'],
