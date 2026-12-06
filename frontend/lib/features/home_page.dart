@@ -143,7 +143,20 @@ class _HomePageState extends State<HomePage> {
       Map<String, dynamic> comparison = _comparison ?? const {};
       final fullUniverse = _isHome;
       if (_isHome) {
-        comparison = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+        try {
+          comparison = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+        } on ApiException {
+          // Fall back to a single desk so Home still shows prices if the full scan is busy.
+          final liquidity = await widget.api.getJson('/api/observer?trail=$trail&style=liquidity');
+          comparison = {
+            ...liquidity,
+            'strategies': (_comparison?['strategies'] as List?) ?? const [],
+            'strategy_totals': _comparison?['strategy_totals'],
+            'total_win_rate': _comparison?['total_win_rate'],
+            'scoreboard_updated_at': _comparison?['scoreboard_updated_at'],
+            'quotes': liquidity['quotes'] ?? liquidity['rows'],
+          };
+        }
         if (!mounted || gen != _loadGen) return;
         _lastHomeScan = DateTime.now().toUtc();
         tradeRows = _rows(comparison);
@@ -156,6 +169,7 @@ class _HomePageState extends State<HomePage> {
           'instruction':
               'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest win rate first. You place every order. Nothing is sent.',
           'rows': tradeRows,
+          'quotes': comparison['quotes'] ?? comparison['rows'],
         };
       } else {
         // Desk board is the critical path — never kick a full-universe scan from a desk poll.
@@ -271,8 +285,20 @@ class _HomePageState extends State<HomePage> {
     } on ApiException catch (error) {
       if (!mounted || gen != _loadGen) return;
       setState(() {
-        // Keep the last good board visible when a refresh fails.
+        // Keep the last good board / cached scoreboard visible when a refresh fails.
         if (_board != null) {
+          _error = null;
+          _loading = false;
+        } else if (_comparison != null && (_comparison!['quotes'] is List || _comparison!['rows'] is List || _comparison!['strategies'] is List)) {
+          _board = {
+            ..._comparison!,
+            'style': 'home',
+            'style_label': 'Home',
+            'title': 'Home',
+            'rows': _rows(_comparison),
+            'quotes': _comparison!['quotes'] ?? _comparison!['rows'],
+          };
+          _orders = _rows(_board);
           _error = null;
           _loading = false;
         } else {
@@ -800,24 +826,28 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 8),
             Text(_error!),
             const SizedBox(height: 12),
-            FilledButton(onPressed: _load, child: const Text('Try again')),
+            FilledButton(onPressed: () => _load(force: true), child: const Text('Try again')),
           ],
         ),
       );
     }
+    final quoteRows = _quoteRows().where(_sessionAllows).toList();
     final rows = _rows(_board).where(_sessionAllows).toList();
     Map<String, dynamic>? shown;
-    for (final row in rows) {
-      if (row['instrument_id']?.toString() == _selected) shown = row;
+    for (final row in [...rows, ...quoteRows]) {
+      if (row['instrument_id']?.toString() == _selected) {
+        shown = row;
+        break;
+      }
     }
-    shown ??= _eligibleRow(_board?['follow']) ?? _eligibleRow(_board?['drawn']);
+    shown ??= _eligibleRow(_board?['follow']) ?? _eligibleRow(_board?['drawn']) ?? (quoteRows.isEmpty ? null : quoteRows.first);
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 980;
         final follow = shown == null ? const <Widget>[] : _follow(shown, (_board?['record'] as Map?)?.cast<String, dynamic>());
         final chart = widget.chartVisible ? _chartPanel() : const SizedBox.shrink();
         final tools = _tools(shown);
-        final pairs = _pairGrid(rows, wide);
+        final pairs = _pairGrid(quoteRows.isNotEmpty ? quoteRows : rows, wide);
         final ticketColumns = !wide ? 1 : !widget.chartVisible && constraints.maxWidth >= 1180 ? 3 : 2;
         final tickets = _ticketBoard(ticketColumns);
         final details = _details(shown, pairs, tools, follow);
@@ -833,6 +863,10 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         );
+        final winRateTable = Padding(
+          padding: const EdgeInsets.only(top: 16, bottom: 8),
+          child: _achievedWinRateTable(),
+        );
         if (!wide) {
           return ListView(
             children: [
@@ -843,6 +877,7 @@ class _HomePageState extends State<HomePage> {
                 chart,
               ],
               details,
+              winRateTable,
             ],
           );
         }
@@ -853,34 +888,149 @@ class _HomePageState extends State<HomePage> {
               tickets,
               const SizedBox(height: 8),
               details,
+              winRateTable,
             ],
           );
         }
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        return ListView(
           children: [
-            Expanded(
-              flex: 3,
-              child: ListView(
+            SizedBox(
+              height: constraints.maxHeight > 720 ? constraints.maxHeight - 220 : 720,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  scoreboard,
-                  tickets,
+                  Expanded(
+                    flex: 3,
+                    child: ListView(
+                      children: [
+                        scoreboard,
+                        tickets,
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    flex: 2,
+                    child: ListView(
+                      children: [
+                        chart,
+                        details,
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(width: 16),
-            Expanded(
-              flex: 2,
-              child: ListView(
-                children: [
-                  chart,
-                  details,
-                ],
-              ),
-            ),
+            winRateTable,
           ],
         );
       },
+    );
+  }
+
+  List<Map<String, dynamic>> _quoteRows() {
+    final raw = _board?['quotes'] ?? _comparison?['quotes'];
+    if (raw is List) {
+      return raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
+    }
+    return const [];
+  }
+
+  Widget _achievedWinRateTable() {
+    const order = ['swing', 'liquidity', 'trendline', 'price', 'breakout', 'position'];
+    final byStyle = <String, Map<String, dynamic>>{};
+    final raw = _comparison?['strategies'];
+    if (raw is List) {
+      for (final row in raw.whereType<Map>()) {
+        final item = row.cast<String, dynamic>();
+        final style = item['style']?.toString() ?? '';
+        if (style.isNotEmpty) byStyle[style] = item;
+      }
+    }
+    String closedLabel(Map<String, dynamic>? row) {
+      final closed = row?['closed_trades'];
+      if (closed is! num || closed <= 0) return '0 yet';
+      return pretty(closed);
+    }
+
+    String rateLabel(Map<String, dynamic>? row) {
+      final rate = row?['total_win_rate'] ?? row?['win_rate'];
+      if (rate is! num) return '—';
+      final closed = row?['closed_trades'];
+      if (closed is! num || closed <= 0) return '—';
+      return '${(rate * 100).round()}%';
+    }
+
+    String nameFor(String style) {
+      final row = byStyle[style];
+      return row?['style_label']?.toString() ??
+          switch (style) {
+            'swing' => 'Swing trades',
+            'liquidity' => 'Liquidity',
+            'trendline' => 'Trendline',
+            'price' => 'Price action',
+            'breakout' => 'Breakout',
+            'position' => 'Position trades',
+            _ => style,
+          };
+    }
+
+    final rows = [
+      for (final style in order)
+        (nameFor(style), rateLabel(byStyle[style]), closedLabel(byStyle[style])),
+    ];
+
+    return Panel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('So far achieved win rate', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 10),
+          Table(
+            columnWidths: const {
+              0: FlexColumnWidth(2.2),
+              1: FlexColumnWidth(1.1),
+              2: FlexColumnWidth(1.3),
+            },
+            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+            children: [
+              const TableRow(
+                children: [
+                  Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: Text('Strategy', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFD4A853))),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: Text('Win rate', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFD4A853))),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: Text('Closed sample', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFD4A853))),
+                  ),
+                ],
+              ),
+              for (final row in rows)
+                TableRow(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 5),
+                      child: Text(row.$1, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 5),
+                      child: Text(row.$2, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 5),
+                      child: Text(row.$3, style: const TextStyle(color: Color(0xFF8B98A5))),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

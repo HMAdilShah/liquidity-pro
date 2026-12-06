@@ -27,7 +27,7 @@ class LiquidityApi {
     return Uri.parse('$root$path');
   }
 
-  Future<Map<String, dynamic>> getJson(String path, {Duration timeout = const Duration(seconds: 75)}) async {
+  Future<Map<String, dynamic>> getJson(String path, {Duration timeout = const Duration(seconds: 120)}) async {
     final uri = _uri(path);
     try {
       return _decode(await http.get(uri).timeout(timeout), uri);
