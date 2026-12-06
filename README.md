@@ -78,7 +78,7 @@ Open the published desk in Chrome or Edge and choose **Install on Mac** in Setti
 
 ## Exness
 
-The published observer only scans **Exness-listed** symbols (allowlist in `site/lib/observer.js`). Yahoo Finance supplies public mirror prices — never the Exness quote — and symbols Exness does not list (for example TRXUSD) are excluded from ready trades and alerts.
+The published observer only scans **Exness-listed** symbols (allowlist in `site/lib/observer.js`). Yahoo Finance supplies public mirror prices — never the Exness quote — and symbols Exness does not list (for example TRXUSD) are excluded from ready trades and alerts. Ready tickets also need a live quote, enough closed sample, win rate **58%+** (Trendline **62%+**), RR ≥ 1.2, and a tight stop.
 
 Copy the gateway host from the DNS widget in Exness Key Management into `EXNESS_GATEWAY_URL`. Add the API key, account id, and Ed25519 private key to `.env`. Do not commit that file. Discovery will mark an instrument executable only when the account's instrument list returns it.
 
