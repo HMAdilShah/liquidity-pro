@@ -153,7 +153,7 @@ class _HomePageState extends State<HomePage> {
           'style_label': 'Home',
           'title': 'Home',
           'instruction':
-              'Home lists every ready trade from the desks you leave on, across the watched Exness-listed symbols. Highest win rate first. You place every order. Nothing is sent.',
+              'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest win rate first. You place every order. Nothing is sent.',
           'rows': tradeRows,
         };
       } else {
@@ -454,7 +454,21 @@ class _HomePageState extends State<HomePage> {
     if (historyRaw != null && historyRaw.isNotEmpty) {
       final decoded = jsonDecode(historyRaw);
       if (decoded is List) {
-        _history = decoded.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
+        // Drop tickets for symbols removed from the Exness allowlist (e.g. TRXUSD).
+        const delisted = {
+          'TRXUSD',
+          'AVAXUSD',
+          'ES35',
+          'COPPER',
+          'DE40',
+          'AU200',
+          'EU50',
+        };
+        _history = decoded
+            .whereType<Map>()
+            .map((row) => row.cast<String, dynamic>())
+            .where((row) => !delisted.contains(row['instrument_id']?.toString()))
+            .toList();
       }
     }
     _syncDismissalsToWorker();
@@ -1396,7 +1410,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _pairGrid(List<Map<String, dynamic>> rows, bool wide) {
-    const pin = ['XAUUSD', 'XAUUSD247', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USOIL', 'US30', 'USTEC', 'US500', 'XPDUSD', 'COPPER'];
+    const pin = ['XAUUSD', 'XAUUSD247', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USOIL', 'US30', 'USTEC', 'US500', 'XPDUSD', 'XCUUSD'];
     final query = _pairQuery.trim().toUpperCase();
     rows = [...rows].where((row) {
       if (query.isEmpty) return true;
