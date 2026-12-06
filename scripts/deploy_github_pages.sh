@@ -14,7 +14,7 @@ if [ ! -f "$site/index.html" ] || [ ! -f "$site/lib/observer.js" ]; then
   echo "site/ is incomplete. Run scripts/build_release.sh first." >&2
   exit 1
 fi
-if [ ! -f "$site/sw.v10.js" ] && [ ! -f "$site/sw.v9.js" ]; then
+if [ ! -f "$site/sw.v11.js" ] && [ ! -f "$site/sw.v10.js" ]; then
   echo "site/ is missing the Pages service worker. Run scripts/build_release.sh first." >&2
   exit 1
 fi
@@ -71,6 +71,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Publish LiquidityPro Pages with more pairs + accuracy gates"
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Publish LiquidityPro Pages with faster desks + alert sync"
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."

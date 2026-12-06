@@ -63,6 +63,7 @@ class _HomePageState extends State<HomePage> {
   Timer? _refresh;
   Timer? _alertPing;
   int _loadGen = 0;
+  String _pairQuery = '';
 
   @override
   void initState() {
@@ -136,18 +137,22 @@ class _HomePageState extends State<HomePage> {
           'rows': tradeRows,
         };
       } else {
-        // Desk board is the critical path; Home's all-desk feed must not block Liquidity/Price/Swing/Position.
+        // Desk board is the critical path; avoid a full-universe scan on every 8s poll.
         board = await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
         if (!mounted || gen != _loadGen) return;
-        try {
-          orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
-        } on ApiException {
-          orders = _comparison ??
-              {
-                'rows': _rows(board),
-                'trades': _rows(board),
-                'strategies': const [],
-              };
+        final deskRows = _rows(board);
+        orders = {
+          'rows': deskRows,
+          'trades': deskRows,
+          'strategies': (_comparison?['strategies'] as List?) ?? const [],
+        };
+        // Refresh all-desk comparison about every 24s for the strategies strip.
+        if (gen % 3 == 1) {
+          try {
+            orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+          } on ApiException {
+            // Keep desk rows; strategies strip stays on last good comparison.
+          }
         }
         if (!mounted || gen != _loadGen) return;
       }
@@ -284,7 +289,8 @@ class _HomePageState extends State<HomePage> {
     setState(() => _alertPermission = permission);
   }
 
-  String _tradeId(Map<String, dynamic> row) => '${row['style'] ?? widget.style}:${row['instrument_id']}:${row['setup_time'] ?? row['entry']}';
+  String _tradeId(Map<String, dynamic> row) =>
+      '${row['style'] ?? widget.style}:${row['instrument_id']}:${row['action'] ?? ''}:${row['setup_time'] ?? row['candle_time'] ?? row['entry']}';
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
     var play = false;
@@ -498,7 +504,7 @@ class _HomePageState extends State<HomePage> {
   String _appearedLabel(Map<String, dynamic> row) {
     final raw = row['setup_time']?.toString();
     final parsed = raw == null || raw.isEmpty ? null : DateTime.tryParse(raw);
-    if (parsed != null) return 'On the list since ${_pktLabel(parsed.add(const Duration(minutes: 15)))}';
+    if (parsed != null) return 'On the list since ${_pktLabel(parsed.add(_candleCloseFor(row)))}';
     final label = row['signal_label']?.toString();
     if (label != null && label.isNotEmpty) return 'On the list since $label';
     return 'On the list since —';
@@ -989,11 +995,20 @@ class _HomePageState extends State<HomePage> {
         ),
         const SizedBox(height: 8),
         if (available.isEmpty)
-          Panel(child: Text(widget.enabled.isEmpty
-              ? 'Every desk is off. Turn one on in Settings.'
-              : _isWeekendPkt && !widget.weekendSession
-                  ? 'Weekend session is off. No weekend trade will appear.'
-                  : 'No fresh trade is ready to place for the active desks and session.')),
+          Panel(
+            child: Text(
+              widget.enabled.isEmpty
+                  ? 'Every desk is off. Turn one on in Settings.'
+                  : _isWeekendPkt && !widget.weekendSession
+                      ? 'Weekend session is off. No weekend trade will appear.'
+                      : _loading || (_orders.isEmpty && (_board == null || _board!['rows'] == null))
+                          ? 'Still loading quotes across the watched pairs…'
+                          : _orders.any((row) => row['data_status']?.toString() == 'unavailable') &&
+                                  !_orders.any((row) => row['action'] == 'BUY' || row['action'] == 'SELL')
+                              ? 'Quotes are still catching up on some pairs. Ready tickets will appear when a setup clears the accuracy gates.'
+                              : 'No fresh trade is ready to place for the active desks and session.',
+            ),
+          ),
         ...cards,
         const SizedBox(height: 10),
         _historyPanel(available),
@@ -1299,13 +1314,29 @@ class _HomePageState extends State<HomePage> {
 
   Widget _pairGrid(List<Map<String, dynamic>> rows, bool wide) {
     const pin = ['XAUUSD', 'XAUUSD247', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USOIL', 'US30', 'USTEC', 'US500', 'XPDUSD', 'COPPER'];
-    rows = [...rows]..sort((a, b) {
-      int place(Map<String, dynamic> row) {
-        final index = pin.indexOf(row['instrument_id']?.toString() ?? '');
-        return index < 0 ? pin.length : index;
-      }
-      return place(a).compareTo(place(b));
-    });
+    final query = _pairQuery.trim().toUpperCase();
+    rows = [...rows].where((row) {
+      if (query.isEmpty) return true;
+      final id = row['instrument_id']?.toString().toUpperCase() ?? '';
+      return id.contains(query);
+    }).toList()
+      ..sort((a, b) {
+        int readyRank(Map<String, dynamic> row) {
+          final action = row['action']?.toString();
+          if (action == 'BUY' || action == 'SELL') return 0;
+          if (action == 'WAITING_FOR_CONFIRMATION') return 1;
+          return 2;
+        }
+        int place(Map<String, dynamic> row) {
+          final index = pin.indexOf(row['instrument_id']?.toString() ?? '');
+          return index < 0 ? pin.length : index;
+        }
+        final byReady = readyRank(a).compareTo(readyRank(b));
+        if (byReady != 0) return byReady;
+        final byPin = place(a).compareTo(place(b));
+        if (byPin != 0) return byPin;
+        return (a['instrument_id']?.toString() ?? '').compareTo(b['instrument_id']?.toString() ?? '');
+      });
     final ready = rows.where((row) => row['action'] == 'BUY' || row['action'] == 'SELL').length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1317,34 +1348,57 @@ class _HomePageState extends State<HomePage> {
           style: const TextStyle(color: Color(0xFF8B98A5)),
         ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            for (final row in rows)
-              SizedBox(
-                width: wide ? 168 : 148,
-                child: InkWell(
-                  onTap: () => _choose(row['instrument_id'].toString()),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: row['instrument_id']?.toString() == _selected ? const Color(0xFF123A56) : const Color(0xFF0A1A2A),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: row['action'] == 'BUY' ? const Color(0xFF3DD68C) : row['action'] == 'SELL' ? const Color(0xFFFF5D73) : const Color(0xFF1B3A55)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-                        Text('SL ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}  TP1 ${_resultLabel(row['tp1'], row['entry'], row['action']?.toString())}', style: const TextStyle(fontSize: 11, color: Color(0xFF8B98A5))),
-                      ],
+        TextField(
+          onChanged: (value) => setState(() => _pairQuery = value),
+          style: const TextStyle(fontSize: 13),
+          decoration: InputDecoration(
+            hintText: 'Search pairs (e.g. EUR, GOLD, SOL)',
+            isDense: true,
+            filled: true,
+            fillColor: const Color(0xFF0A1A2A),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            prefixIcon: const Icon(Icons.search, size: 18),
+            suffixIcon: _pairQuery.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear',
+                    onPressed: () => setState(() => _pairQuery = ''),
+                    icon: const Icon(Icons.close, size: 16),
+                  ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (rows.isEmpty)
+          const Panel(child: Text('No pairs match that search.'))
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final row in rows)
+                SizedBox(
+                  width: wide ? 168 : 148,
+                  child: InkWell(
+                    onTap: () => _choose(row['instrument_id'].toString()),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: row['instrument_id']?.toString() == _selected ? const Color(0xFF123A56) : const Color(0xFF0A1A2A),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: row['action'] == 'BUY' ? const Color(0xFF3DD68C) : row['action'] == 'SELL' ? const Color(0xFFFF5D73) : const Color(0xFF1B3A55)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                          Text('SL ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}  TP1 ${_resultLabel(row['tp1'], row['entry'], row['action']?.toString())}', style: const TextStyle(fontSize: 11, color: Color(0xFF8B98A5))),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-          ],
-        ),
+            ],
+          ),
       ],
     );
   }
