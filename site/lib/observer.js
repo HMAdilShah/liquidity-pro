@@ -2821,3 +2821,138 @@ function pktLabel(date) {
   const dayPeriod = get("dayPeriod").toUpperCase();
   return `${day} ${month}, ${hour}:${minute} ${dayPeriod} PKT`;
 }
+
+async function loadDeep(id, style) {
+  // Research path only: longer history than the live 1mo / 2y boards.
+  if (isPosition(style)) {
+    if (id === "XAUUSD247") return loadXau247("1d", "5y", 24 * 60 * 60, "study:xau247:1d:5y", 180_000);
+    return fetchYahoo(id, "1d", "5y", 24 * 60 * 60, `study:daily:5y:${id}`, 180_000);
+  }
+  if (id === "XAUUSD247") return loadXau247("15m", "60d", 15 * 60, "study:xau247:15m:60d", 60_000);
+  return fetchYahoo(id, "15m", "60d", 15 * 60, `study:15m:60d:${id}`, 60_000);
+}
+
+function summarizeTrades(trades) {
+  let wins = 0;
+  let closed = 0;
+  let sum = 0;
+  let grossWin = 0;
+  let grossLoss = 0;
+  let tp1Hits = 0;
+  let slHits = 0;
+  for (const trade of trades) {
+    const percent = outcomePercent(trade);
+    if (percent == null) continue;
+    closed += 1;
+    sum += percent;
+    if (percent > 0) {
+      wins += 1;
+      grossWin += percent;
+    } else if (percent < 0) {
+      grossLoss += Math.abs(percent);
+    }
+    if (trade.sawTp1) tp1Hits += 1;
+    if (trade.status === "sl") slHits += 1;
+  }
+  return {
+    wins,
+    closed,
+    win_rate: closed ? wins / closed : null,
+    expectancy: closed ? sum / closed : null,
+    profit_factor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null,
+    tp1_rate: closed ? tp1Hits / closed : null,
+    sl_rate: closed ? slHits / closed : null,
+  };
+}
+
+// Offline research export: full-history collectTrades (no live 960-bar window).
+export async function deepBacktestStudy({ trail = true, styles = null } = {}) {
+  const priorLimit = YAHOO_BUDGET.limit;
+  YAHOO_BUDGET.limit = 400;
+  YAHOO_BUDGET.count = 0;
+  YAHOO_BUDGET.startedAt = Date.now();
+  const desks = (styles && styles.length ? styles : DESK_STYLES).slice();
+  const ids = feedIds();
+  const out = [];
+  try {
+    for (const style of desks) {
+      const t0 = Date.now();
+      let wins = 0;
+      let closed = 0;
+      let sum = 0;
+      let grossWin = 0;
+      let grossLoss = 0;
+      let tp1Hits = 0;
+      let slHits = 0;
+      let symbolsUsed = 0;
+      let barsSeen = 0;
+      const perSymbol = [];
+      // Sequential batches keep Yahoo polite while still finishing the study.
+      for (let offset = 0; offset < ids.length; offset += 8) {
+        const batch = ids.slice(offset, offset + 8);
+        const loaded = await mapPool(batch, 3, async (id) => {
+          const source = await loadDeep(id, style);
+          return { id, ...source };
+        });
+        for (const item of loaded) {
+          if (!item || !Array.isArray(item.bars) || item.bars.length < 40) continue;
+          symbolsUsed += 1;
+          barsSeen += item.bars.length;
+          const resolved = collectTrades(item.bars, trail, style);
+          const stats = summarizeTrades(resolved.trades);
+          if (!stats.closed) continue;
+          wins += stats.wins;
+          closed += stats.closed;
+          sum += (stats.expectancy || 0) * stats.closed;
+          // Recompute gross from closed trades for PF.
+          for (const trade of resolved.trades) {
+            const percent = outcomePercent(trade);
+            if (percent == null) continue;
+            if (percent > 0) grossWin += percent;
+            else if (percent < 0) grossLoss += Math.abs(percent);
+            if (trade.sawTp1) tp1Hits += 1;
+            if (trade.status === "sl") slHits += 1;
+          }
+          perSymbol.push({
+            instrument_id: item.id,
+            closed: stats.closed,
+            win_rate: stats.win_rate,
+            expectancy: stats.expectancy,
+          });
+        }
+        if (offset + 8 < ids.length) await sleep(250);
+      }
+      perSymbol.sort((a, b) => (b.closed || 0) - (a.closed || 0));
+      out.push({
+        style,
+        label: (DESK[style] || {}).label || style,
+        wins,
+        closed,
+        win_rate: closed ? wins / closed : null,
+        expectancy: closed ? sum / closed : null,
+        profit_factor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null,
+        tp1_rate: closed ? tp1Hits / closed : null,
+        sl_rate: closed ? slHits / closed : null,
+        symbols_used: symbolsUsed,
+        avg_bars: symbolsUsed ? Math.round(barsSeen / symbolsUsed) : 0,
+        top_symbols: perSymbol.slice(0, 8),
+        elapsed_ms: Date.now() - t0,
+        horizon: isPosition(style) ? "5y daily" : "60d M15",
+      });
+    }
+  } finally {
+    YAHOO_BUDGET.limit = priorLimit;
+  }
+  const allClosed = out.reduce((n, row) => n + (row.closed || 0), 0);
+  const allWins = out.reduce((n, row) => n + (row.wins || 0), 0);
+  return {
+    trail: Boolean(trail),
+    generated_at: new Date().toISOString(),
+    strategies: out,
+    totals: {
+      closed: allClosed,
+      wins: allWins,
+      win_rate: allClosed ? allWins / allClosed : null,
+    },
+  };
+}
