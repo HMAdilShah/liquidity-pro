@@ -32,9 +32,10 @@ class StatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = switch (tone) {
-      'buy' || 'ok' || 'live' => const Color(0xFF3DD68C),
+      'buy' || 'ok' || 'live' || 'high' => const Color(0xFF3DD68C),
       'sell' || 'bad' => const Color(0xFFFF5D73),
-      'wait' || 'sim' => const Color(0xFFE6B35A),
+      'wait' || 'sim' || 'solid' || 'thin' => const Color(0xFFE6B35A),
+      'unsettled' => const Color(0xFF8B98A5),
       _ => const Color(0xFF8B98A5),
     };
     return Container(
@@ -65,6 +66,26 @@ String actionTone(String? action) {
     'WAITING_FOR_CONFIRMATION' => 'wait',
     _ => 'muted',
   };
+}
+
+String trustTone(Object? tone) {
+  return switch (tone?.toString()) {
+    'high' => 'high',
+    'solid' => 'solid',
+    'thin' => 'thin',
+    'unsettled' => 'unsettled',
+    _ => 'muted',
+  };
+}
+
+String trustPillLabel(Map<String, dynamic> row) {
+  final short = row['trust_short']?.toString();
+  if (short != null && short.isNotEmpty) return short.toUpperCase();
+  final label = row['trust_label']?.toString();
+  final score = row['trust_score'];
+  if (label != null && label.isNotEmpty && score is num) return '${label.toUpperCase()} ${score.round()}';
+  if (label != null && label.isNotEmpty) return label.toUpperCase();
+  return 'TRUST —';
 }
 
 class RemoteView extends StatelessWidget {

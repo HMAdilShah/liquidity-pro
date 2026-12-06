@@ -173,7 +173,7 @@ class _HomePageState extends State<HomePage> {
                 'style_label': 'Home',
                 'title': 'Home',
                 'instruction':
-                    'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest win rate first. You place every order. Nothing is sent.',
+                    'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest desk trust first, then win rate. You place every order. Nothing is sent.',
                 'rows': _rows(liquidity),
                 'quotes': earlyQuotes,
               };
@@ -212,7 +212,7 @@ class _HomePageState extends State<HomePage> {
           'style_label': 'Home',
           'title': 'Home',
           'instruction':
-              'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest win rate first. You place every order. Nothing is sent.',
+              'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest desk trust first, then win rate. You place every order. Nothing is sent.',
           'rows': tradeRows,
           'quotes': comparison['quotes'] ?? comparison['rows'],
         };
@@ -954,11 +954,17 @@ class _HomePageState extends State<HomePage> {
             style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
           ),
           StatusPill(label: actionLabel(action), tone: actionTone(action)),
+          if (shown['trust_label'] != null || shown['trust_score'] != null)
+            StatusPill(label: trustPillLabel(shown), tone: trustTone(shown['trust_tone'])),
           Text(_appearedLabel(shown), style: const TextStyle(color: Color(0xFF8B98A5))),
         ],
       ),
       const SizedBox(height: 8),
       Text(shown['plan']?.toString() ?? 'You place this trade yourself. No order is sent.'),
+      if (shown['trust_note'] != null) ...[
+        const SizedBox(height: 4),
+        Text(shown['trust_note'].toString(), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+      ],
       if (widget.style == 'liquidity' && shown['heatmap'] is List && (shown['heatmap'] as List).isNotEmpty) ...[
         const SizedBox(height: 12),
         _heatmap(shown),
@@ -1097,6 +1103,10 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _readyRowsFrom(Iterable<Map<String, dynamic>> rows) {
     final available = rows.where(_showInList).toList();
     available.sort((a, b) {
+      final leftTrust = a['trust_score'] is num ? (a['trust_score'] as num).toDouble() : -1;
+      final rightTrust = b['trust_score'] is num ? (b['trust_score'] as num).toDouble() : -1;
+      final trustOrder = rightTrust.compareTo(leftTrust);
+      if (trustOrder != 0) return trustOrder;
       final leftRate = a['win_rate'] is num ? (a['win_rate'] as num).toDouble() : -1;
       final rightRate = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
       final rateOrder = rightRate.compareTo(leftRate);
@@ -1251,6 +1261,8 @@ class _HomePageState extends State<HomePage> {
                   label: status.toUpperCase(),
                   tone: status == 'placed' ? 'live' : 'muted',
                 ),
+                if (row['trust_label'] != null || row['trust_score'] != null)
+                  StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
               ],
             ),
             const SizedBox(height: 4),
@@ -1336,6 +1348,7 @@ class _HomePageState extends State<HomePage> {
                               '${row['instrument_id']}',
                               style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.3),
                             ),
+                            StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
                             if (needs) const StatusPill(label: 'UPDATE SL', tone: 'wait'),
                           ],
                         ),
@@ -1350,14 +1363,25 @@ class _HomePageState extends State<HomePage> {
                           style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12),
                         ),
                         Text(_appearedLabel(row), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+                        if (row['trust_note'] != null)
+                          Text(row['trust_note'].toString(), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
                         if (row['style'] == 'liquidity' && row['heat_touches'] != null)
                           Text(_touchLine(row['heat_touches']), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
                       ],
                     ),
                   ),
-                  Text(
-                    _rate(row['win_rate']),
-                    style: TextStyle(color: actionColor, fontSize: 26, fontWeight: FontWeight.w800),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        _rate(row['win_rate']),
+                        style: TextStyle(color: actionColor, fontSize: 26, fontWeight: FontWeight.w800),
+                      ),
+                      Text(
+                        'trust ${row['trust_score'] is num ? (row['trust_score'] as num).round() : '—'}',
+                        style: TextStyle(color: actionColor.withValues(alpha: 0.85), fontSize: 11, fontWeight: FontWeight.w700),
+                      ),
+                    ],
                   ),
                 ],
               ),
