@@ -382,7 +382,7 @@ class _HomePageState extends State<HomePage> {
       return 'Quotes are still catching up ($unavailable of $total pairs unavailable). Ready tickets appear when a setup clears the accuracy gates.';
     }
     if (gated > 0) {
-      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate, recent form, RR ≥ 1.25, risk, live quote, or expectancy). Open a desk to see which pairs were held back.';
+      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate, recent form, RR ≥ 1.30, risk, live quote, profit factor, or expectancy). Open a desk to see which pairs were held back.';
     }
     if (unavailable > 0) {
       return 'No fresh trade is ready. $unavailable pair${unavailable == 1 ? '' : 's'} still catching quotes; others have no setup that clears the gates.';
@@ -995,20 +995,28 @@ class _HomePageState extends State<HomePage> {
   }
 
   double _readyGateFor(String style) {
-    if (style == 'trendline') return 0.62;
-    if (style == 'breakout') return 0.6;
-    return 0.58;
+    if (style == 'trendline') return 0.64;
+    if (style == 'breakout') return 0.62;
+    return 0.6;
   }
 
   Widget _bestPanel() {
     final raw = _comparison?['strategies'];
     final list = raw is List ? raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList() : <Map<String, dynamic>>[];
     if (list.isEmpty) {
-      return const Panel(child: Text('Strategy win rates are still loading from the same Yahoo prices…'));
+      return const Panel(child: Text('Total win rates are still loading from the same Yahoo prices…'));
     }
     final ranked = [...list]..sort((a, b) {
-      final left = a['win_rate'] is num ? (a['win_rate'] as num).toDouble() : -1;
-      final right = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
+      final left = a['total_win_rate'] is num
+          ? (a['total_win_rate'] as num).toDouble()
+          : a['win_rate'] is num
+              ? (a['win_rate'] as num).toDouble()
+              : -1;
+      final right = b['total_win_rate'] is num
+          ? (b['total_win_rate'] as num).toDouble()
+          : b['win_rate'] is num
+              ? (b['win_rate'] as num).toDouble()
+              : -1;
       final byRate = right.compareTo(left);
       if (byRate != 0) return byRate;
       final leftClosed = a['closed_trades'] is num ? (a['closed_trades'] as num).toInt() : 0;
@@ -1018,15 +1026,56 @@ class _HomePageState extends State<HomePage> {
     final best = ranked.first;
     final label = best['style_label']?.toString() ?? 'Liquidity';
     final style = best['style']?.toString() ?? 'liquidity';
+    final totals = (_comparison?['strategy_totals'] as Map?)?.cast<String, dynamic>();
+    final overallRate = totals?['total_win_rate'] ?? _comparison?['total_win_rate'];
+    final overallWins = totals?['wins'];
+    final overallClosed = totals?['closed_trades'];
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Strategy win rates', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          const Text('Total win rate achieved', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
           const SizedBox(height: 4),
           Text(
-            'Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ WR (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), recent form, live quote, RR ≥ 1.25, and positive expectancy.',
+            'Closed track-record results so far on watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), recent form, live quote, RR ≥ 1.30, profit factor, and expectancy.',
             style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF10263A), Color(0xFF07111F)],
+              ),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFD4A853).withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('All strategies combined', style: TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      Text(
+                        overallWins is num && overallClosed is num
+                            ? '${pretty(overallWins)} wins / ${pretty(overallClosed)} closed so far'
+                            : 'Combined closed sample across desks',
+                        style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(
+                  _rate(overallRate),
+                  style: const TextStyle(color: Color(0xFFD4A853), fontSize: 34, fontWeight: FontWeight.w800, letterSpacing: -0.8),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 12),
           for (final row in ranked) _strategyRateRow(row),
@@ -1037,18 +1086,18 @@ class _HomePageState extends State<HomePage> {
             decoration: BoxDecoration(
               color: const Color(0xFF07111F),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFD4A853).withValues(alpha: 0.35)),
+              border: Border.all(color: const Color(0xFF3DD68C).withValues(alpha: 0.35)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '$label leads at ${_rate(best['win_rate'])}',
+                  'Highest so far · $label ${_rate(best['total_win_rate'] ?? best['win_rate'])}',
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  '${pretty(best['closed_trades'])} closed · \$1,000 → ${pretty(best['account_end'])} · avg ${pretty(best['expectancy'])}% · max DD ${_fraction(best['max_drawdown_fraction'])}',
+                  '${pretty(best['total_wins'] ?? best['wins'])} wins / ${pretty(best['closed_trades'])} closed · avg ${pretty(best['expectancy'])}% · PF ${pretty(best['profit_factor'])} · max DD ${_fraction(best['max_drawdown_fraction'])}',
                   style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
                 ),
               ],
@@ -1073,8 +1122,17 @@ class _HomePageState extends State<HomePage> {
     final style = row['style']?.toString() ?? 'liquidity';
     final name = row['style_label']?.toString() ?? style;
     final closed = row['closed_trades'] is num ? (row['closed_trades'] as num).toInt() : 0;
-    final wins = row['wins'] is num ? (row['wins'] as num).toInt() : null;
-    final rate = row['win_rate'];
+    final wins = row['total_wins'] is num
+        ? (row['total_wins'] as num).toInt()
+        : row['wins'] is num
+            ? (row['wins'] as num).toInt()
+            : null;
+    final losses = row['total_losses'] is num
+        ? (row['total_losses'] as num).toInt()
+        : wins == null
+            ? null
+            : (closed - wins);
+    final rate = row['total_win_rate'] ?? row['win_rate'];
     final gate = _readyGateFor(style);
     final minClosed = style == 'trendline'
         ? 14
@@ -1085,7 +1143,7 @@ class _HomePageState extends State<HomePage> {
                 : 14;
     final clears = rate is num && closed >= minClosed && rate >= gate;
     final pending = row['pending'] == true;
-    final expectancy = row['expectancy'];
+    final active = !_isHome && widget.style == style;
     final tone = pending
         ? const Color(0xFFE6B84D)
         : closed == 0
@@ -1102,54 +1160,74 @@ class _HomePageState extends State<HomePage> {
                 : clears
                     ? 'clears ready gate'
                     : 'below ${(gate * 100).round()}% ready gate';
-    final expectText = expectancy is num ? ' · avg ${pretty(expectancy)}%' : '';
     final progress = rate is num ? (rate / gate).clamp(0.0, 1.0) : 0.0;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0A1A2A),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: tone.withValues(alpha: 0.45)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: widget.onStyle == null || widget.style == style ? null : () => widget.onStyle!(style),
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            decoration: BoxDecoration(
+              color: active ? const Color(0xFF12283C) : const Color(0xFF0A1A2A),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: active ? const Color(0xFFD4A853) : tone.withValues(alpha: 0.45), width: active ? 1.5 : 1),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                      Text(
-                        wins == null
-                            ? '$closed closed · $status$expectText'
-                            : '$wins wins / $closed closed · $status$expectText',
-                        style: TextStyle(color: tone, fontSize: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                          const SizedBox(height: 2),
+                          const Text('Total win rate achieved so far', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
+                          const SizedBox(height: 4),
+                          Text(
+                            wins == null
+                                ? '$closed closed · $status'
+                                : '$wins wins · ${losses ?? '—'} losses · $closed closed',
+                            style: TextStyle(color: tone, fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          Text(status, style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          _rate(rate),
+                          style: TextStyle(color: tone, fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.6),
+                        ),
+                        Text(
+                          'gate ${(gate * 100).round()}%',
+                          style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                Text(
-                  _rate(rate),
-                  style: TextStyle(color: tone, fontSize: 22, fontWeight: FontWeight.w800),
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: pending || closed == 0 ? null : progress,
+                    minHeight: 5,
+                    backgroundColor: const Color(0xFF13273A),
+                    color: tone,
+                  ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: pending || closed == 0 ? null : progress,
-                minHeight: 5,
-                backgroundColor: const Color(0xFF13273A),
-                color: tone,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -1233,7 +1311,7 @@ class _HomePageState extends State<HomePage> {
           children: [
             StatusPill(label: _isHome ? '${widget.enabled.length} DESKS ON' : (widget.style).toUpperCase(), tone: 'live'),
             if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
-            const StatusPill(label: 'RR ≥ 1.25', tone: 'wait'),
+            const StatusPill(label: 'RR ≥ 1.30', tone: 'wait'),
           ],
         ),
         const SizedBox(height: 8),
