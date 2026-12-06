@@ -143,22 +143,48 @@ class _HomePageState extends State<HomePage> {
       Map<String, dynamic> comparison = _comparison ?? const {};
       final fullUniverse = _isHome;
       if (_isHome) {
-        // Prices first: liquidity desk is fast and must not wait on style=all.
+        // Fetch liquidity + style=all together; paint quotes as soon as liquidity returns.
+        final liquidityFuture = widget.api.getJson(
+          '/api/observer?trail=$trail&style=liquidity',
+          timeout: const Duration(seconds: 35),
+        );
+        final allFuture = widget.api.getJson(
+          '/api/observer?style=all&trail=$trail',
+          timeout: const Duration(seconds: 45),
+        );
         Map<String, dynamic>? liquidity;
         try {
-          liquidity = await widget.api.getJson(
-            '/api/observer?trail=$trail&style=liquidity',
-            timeout: const Duration(seconds: 35),
-          );
+          liquidity = await liquidityFuture;
         } on ApiException {
           liquidity = null;
         }
+        if (liquidity != null && mounted && gen == _loadGen) {
+          final earlyQuotes = (liquidity['quotes'] as List?) ?? (liquidity['rows'] as List?) ?? const [];
+          if (earlyQuotes.isNotEmpty) {
+            setState(() {
+              _comparison = {
+                ...liquidity!,
+                'quotes': earlyQuotes,
+              };
+              _board = {
+                ...liquidity,
+                'style': 'home',
+                'style_label': 'Home',
+                'title': 'Home',
+                'instruction':
+                    'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest win rate first. You place every order. Nothing is sent.',
+                'rows': _rows(liquidity),
+                'quotes': earlyQuotes,
+              };
+              _orders = _rows(_board);
+              _error = null;
+              _loading = false;
+            });
+          }
+        }
         Map<String, dynamic>? all;
         try {
-          all = await widget.api.getJson(
-            '/api/observer?style=all&trail=$trail',
-            timeout: const Duration(seconds: 45),
-          );
+          all = await allFuture;
         } on ApiException {
           all = null;
         }
@@ -1612,9 +1638,15 @@ class _HomePageState extends State<HomePage> {
                         children: [
                           Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
                           Text(
+                            pretty(row['price'] ?? row['entry']),
+                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, letterSpacing: -0.2),
+                          ),
+                          Text(
                             row['gate'] != null
                                 ? 'Gate ${row['gate']}: ${row['gate_detail'] ?? 'held back'}'
-                                : 'SL ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}  TP1 ${_resultLabel(row['tp1'], row['entry'], row['action']?.toString())}',
+                                : (row['action'] == 'BUY' || row['action'] == 'SELL')
+                                    ? 'SL ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}  TP1 ${_resultLabel(row['tp1'], row['entry'], row['action']?.toString())}'
+                                    : (row['quote_status'] ?? row['data_status'] ?? 'quote').toString(),
                             style: TextStyle(
                               fontSize: 11,
                               color: row['gate'] != null ? const Color(0xFFE6B84D) : const Color(0xFF8B98A5),
