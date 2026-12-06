@@ -170,6 +170,21 @@ class _HomePageState extends State<HomePage> {
           'symbols_live': board['symbols_live'],
           'symbols_unavailable': board['symbols_unavailable'],
         };
+        // Refresh strategy win-rate scoreboard about every 48s without blocking the desk.
+        if (gen % 6 == 1) {
+          try {
+            final all = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+            final strategies = all['strategies'];
+            if (strategies is List) {
+              comparison = {
+                ...comparison,
+                'strategies': strategies,
+              };
+            }
+          } on ApiException {
+            // Keep last scoreboard.
+          }
+        }
         if (!mounted || gen != _loadGen) return;
       }
       final rows = _rows(board);
@@ -773,9 +788,14 @@ class _HomePageState extends State<HomePage> {
         final ticketColumns = !wide ? 1 : !widget.chartVisible && constraints.maxWidth >= 1180 ? 3 : 2;
         final tickets = _ticketBoard(ticketColumns);
         final details = _details(shown, pairs, tools, follow);
+        final scoreboard = Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: _bestPanel(),
+        );
         if (!wide) {
           return ListView(
             children: [
+              scoreboard,
               tickets,
               if (widget.chartVisible) ...[
                 const SizedBox(height: 10),
@@ -788,6 +808,7 @@ class _HomePageState extends State<HomePage> {
         if (!widget.chartVisible) {
           return ListView(
             children: [
+              scoreboard,
               tickets,
               const SizedBox(height: 8),
               details,
@@ -801,6 +822,7 @@ class _HomePageState extends State<HomePage> {
               flex: 3,
               child: ListView(
                 children: [
+                  scoreboard,
                   tickets,
                 ],
               ),
@@ -972,40 +994,113 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  double _readyGateFor(String style) => style == 'trendline' ? 0.62 : 0.58;
+
   Widget _bestPanel() {
     final raw = _comparison?['strategies'];
     final list = raw is List ? raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList() : <Map<String, dynamic>>[];
     if (list.isEmpty) {
-      return const Panel(child: Text('The desks are still being compared on the same prices.'));
+      return const Panel(child: Text('Strategy win rates are still loading from the same Yahoo prices…'));
     }
-    final best = list.first;
+    final ranked = [...list]..sort((a, b) {
+      final left = a['win_rate'] is num ? (a['win_rate'] as num).toDouble() : -1;
+      final right = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
+      final byRate = right.compareTo(left);
+      if (byRate != 0) return byRate;
+      final leftClosed = a['closed_trades'] is num ? (a['closed_trades'] as num).toInt() : 0;
+      final rightClosed = b['closed_trades'] is num ? (b['closed_trades'] as num).toInt() : 0;
+      return rightClosed.compareTo(leftClosed);
+    });
+    final best = ranked.first;
     final label = best['style_label']?.toString() ?? 'Liquidity';
     final style = best['style']?.toString() ?? 'liquidity';
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Best win rate', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          const Text('Strategy win rates', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
           const SizedBox(height: 4),
-          Text('$label leads at ${_rate(best['win_rate'])} across ${pretty(best['closed_trades'])} closed trades.'),
-          const SizedBox(height: 8),
-          Text('Backtest on the last five days of 15-minute prices. \$1,000 compounded through every closed trade, in time order, finishes at ${pretty(best['account_end'])}.'),
+          Text(
+            'Live track record on the watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Trendline ${(_readyGateFor('trendline') * 100).round()}%+), a live quote, and RR ≥ 1.2.',
+            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          for (final row in ranked) _strategyRateRow(row),
+          const SizedBox(height: 10),
+          Text(
+            '$label leads at ${_rate(best['win_rate'])} across ${pretty(best['closed_trades'])} closed trades. \$1,000 compounded finishes at ${pretty(best['account_end'])}.',
+          ),
           const SizedBox(height: 4),
-          Text('Stops hit ${pretty(best['sl_hit'])}    targets hit ${pretty(best['tp_hit'])}'),
-          Text('TP1 ${pretty(best['tp1_hit'])}    TP2 ${pretty(best['tp2_hit'])}    TP3 ${pretty(best['tp3_hit'])}'),
-          Text('Expectancy ${pretty(best['expectancy'])}    max drawdown ${_fraction(best['max_drawdown_fraction'])}'),
+          Text(
+            'Stops ${pretty(best['sl_hit'])} · targets ${pretty(best['tp_hit'])} · TP1 ${pretty(best['tp1_hit'])} · TP2 ${pretty(best['tp2_hit'])} · TP3 ${pretty(best['tp3_hit'])} · expectancy ${pretty(best['expectancy'])} · max DD ${_fraction(best['max_drawdown_fraction'])}',
+            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+          ),
           const SizedBox(height: 8),
-          const Text('Same backtest on the other desks'),
-          for (final row in list.skip(1))
-            Text('${row['style_label']}  ${_rate(row['win_rate'])} on ${pretty(row['closed_trades'])} trades, \$1,000 finishes at ${pretty(row['account_end'])}'),
-          const SizedBox(height: 8),
-          const Text('Prices are Yahoo Finance, not an Exness quote. Trades that overlap in time each use the full account, so this compares the plans. It is not a promise of profit. No order is sent.'),
+          const Text(
+            'Yahoo Finance prices, not Exness quotes. Overlapping trades each use the full account for comparison only — not a profit promise. No order is sent.',
+            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+          ),
           const SizedBox(height: 10),
           FilledButton(
             onPressed: widget.onStyle == null || widget.style == style ? null : () => widget.onStyle!(style),
             child: Text(widget.style == style ? '$label is open' : 'Open $label'),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _strategyRateRow(Map<String, dynamic> row) {
+    final style = row['style']?.toString() ?? 'liquidity';
+    final name = row['style_label']?.toString() ?? style;
+    final closed = row['closed_trades'] is num ? (row['closed_trades'] as num).toInt() : 0;
+    final wins = row['wins'] is num ? (row['wins'] as num).toInt() : null;
+    final rate = row['win_rate'];
+    final gate = _readyGateFor(style);
+    final minClosed = style == 'trendline' ? 14 : style == 'position' ? 10 : 14;
+    final clears = rate is num && closed >= minClosed && rate >= gate;
+    final tone = closed == 0
+        ? const Color(0xFF8B98A5)
+        : clears
+            ? const Color(0xFF3DD68C)
+            : const Color(0xFFE6B84D);
+    final status = closed == 0
+        ? 'no closed sample yet'
+        : closed < minClosed
+            ? 'need $minClosed+ closed for ready'
+            : clears
+                ? 'clears ready gate'
+                : 'below ${(gate * 100).round()}% ready gate';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0A1A2A),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: tone.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(
+                    wins == null ? '$closed closed · $status' : '$wins wins / $closed closed · $status',
+                    style: TextStyle(color: tone, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            Text(
+              _rate(rate),
+              style: TextStyle(color: tone, fontSize: 22, fontWeight: FontWeight.w800),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1193,10 +1288,8 @@ class _HomePageState extends State<HomePage> {
   Widget _details(Map<String, dynamic>? shown, Widget pairs, Widget tools, List<Widget> follow) {
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
-      title: const Text('Pairs, win rate, and backtest'),
+      title: const Text('Pairs and backtest tools'),
       children: [
-        _bestPanel(),
-        const SizedBox(height: 12),
         pairs,
         const SizedBox(height: 12),
         ...follow,
