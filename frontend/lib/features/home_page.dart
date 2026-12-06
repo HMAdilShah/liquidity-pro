@@ -173,17 +173,12 @@ class _HomePageState extends State<HomePage> {
         } else {
           comparison = {
             ...liquidity!,
-            'strategies': (_comparison?['strategies'] as List?) ?? const [],
-            'strategy_totals': _comparison?['strategy_totals'],
-            'total_win_rate': _comparison?['total_win_rate'],
-            'scoreboard_updated_at': _comparison?['scoreboard_updated_at'],
             'quotes': liquidity['quotes'] ?? liquidity['rows'],
           };
         }
         if (!mounted || gen != _loadGen) return;
         _lastHomeScan = DateTime.now().toUtc();
         tradeRows = _rows(comparison);
-        unawaited(_persistScoreboard(comparison));
         board = {
           ...comparison,
           'style': 'home',
@@ -202,34 +197,11 @@ class _HomePageState extends State<HomePage> {
         comparison = {
           'rows': tradeRows,
           'trades': tradeRows,
-          'strategies': (_comparison?['strategies'] as List?) ?? const [],
-          'strategy_totals': _comparison?['strategy_totals'],
-          'total_win_rate': _comparison?['total_win_rate'],
-          'scoreboard_updated_at': _comparison?['scoreboard_updated_at'],
           'gated_count': board['gated_count'],
           'symbols_total': board['symbols_total'],
           'symbols_live': board['symbols_live'],
           'symbols_unavailable': board['symbols_unavailable'],
         };
-        // Refresh strategy win-rate scoreboard about every 24s without blocking the desk.
-        if (gen % 3 == 1) {
-          try {
-            final all = await widget.api.getJson('/api/observer?style=all&trail=$trail');
-            final strategies = all['strategies'];
-            if (strategies is List) {
-              comparison = {
-                ...comparison,
-                'strategies': strategies,
-                'strategy_totals': all['strategy_totals'],
-                'total_win_rate': all['total_win_rate'],
-                'scoreboard_updated_at': all['scoreboard_updated_at'],
-              };
-              unawaited(_persistScoreboard(comparison));
-            }
-          } on ApiException {
-            // Keep last scoreboard.
-          }
-        }
         if (!mounted || gen != _loadGen) return;
       }
       final rows = _rows(board);
@@ -312,7 +284,7 @@ class _HomePageState extends State<HomePage> {
         if (_board != null) {
           _error = null;
           _loading = false;
-        } else if (_comparison != null && (_comparison!['quotes'] is List || _comparison!['rows'] is List || _comparison!['strategies'] is List)) {
+        } else if (_comparison != null && (_comparison!['quotes'] is List || _comparison!['rows'] is List)) {
           _board = {
             ..._comparison!,
             'style': 'home',
@@ -543,33 +515,8 @@ class _HomePageState extends State<HomePage> {
             .toList();
       }
     }
-    final cachedScoreboard = prefs.getString('strategy-scoreboard');
-    if (cachedScoreboard != null && cachedScoreboard.isNotEmpty) {
-      try {
-        final decoded = jsonDecode(cachedScoreboard);
-        if (decoded is Map) {
-          _comparison = decoded.cast<String, dynamic>();
-        }
-      } catch (_) {
-        // Ignore a corrupt local scoreboard cache.
-      }
-    }
     _syncDismissalsToWorker();
     setState(() {});
-  }
-
-  Future<void> _persistScoreboard(Map<String, dynamic> comparison) async {
-    final strategies = comparison['strategies'];
-    if (strategies is! List || strategies.isEmpty) return;
-    final payload = {
-      'strategies': strategies,
-      'strategy_totals': comparison['strategy_totals'],
-      'total_win_rate': comparison['total_win_rate'],
-      'scoreboard_updated_at': comparison['scoreboard_updated_at'] ?? DateTime.now().toUtc().toIso8601String(),
-    };
-    final prefs = _prefsHold ?? await SharedPreferences.getInstance();
-    _prefsHold = prefs;
-    await prefs.setString('strategy-scoreboard', jsonEncode(payload));
   }
 
   Duration _readyWindowFor(Map<String, dynamic> row) {
@@ -874,51 +821,31 @@ class _HomePageState extends State<HomePage> {
         final ticketColumns = !wide ? 1 : !widget.chartVisible && constraints.maxWidth >= 1180 ? 3 : 2;
         final tickets = _ticketBoard(ticketColumns);
         final details = _details(shown, pairs, tools, follow);
-        final scoreboard = Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Column(
-            children: [
-              if (!_isHome) ...[
-                _deskWinRateBanner(),
-                const SizedBox(height: 8),
-              ],
-              _bestPanel(),
-            ],
-          ),
-        );
-        final winRateTable = Padding(
-          padding: const EdgeInsets.only(top: 16, bottom: 8),
-          child: _achievedWinRateTable(),
-        );
         if (!wide) {
           return ListView(
             children: [
-              scoreboard,
               tickets,
               if (widget.chartVisible) ...[
                 const SizedBox(height: 10),
                 chart,
               ],
               details,
-              winRateTable,
             ],
           );
         }
         if (!widget.chartVisible) {
           return ListView(
             children: [
-              scoreboard,
               tickets,
               const SizedBox(height: 8),
               details,
-              winRateTable,
             ],
           );
         }
         return ListView(
           children: [
             SizedBox(
-              height: constraints.maxHeight > 720 ? constraints.maxHeight - 220 : 720,
+              height: constraints.maxHeight > 720 ? constraints.maxHeight - 24 : 720,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -926,7 +853,6 @@ class _HomePageState extends State<HomePage> {
                     flex: 3,
                     child: ListView(
                       children: [
-                        scoreboard,
                         tickets,
                       ],
                     ),
@@ -944,7 +870,6 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
             ),
-            winRateTable,
           ],
         );
       },
@@ -957,104 +882,6 @@ class _HomePageState extends State<HomePage> {
       return raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
     }
     return const [];
-  }
-
-  Widget _achievedWinRateTable() {
-    const order = ['swing', 'liquidity', 'trendline', 'price', 'breakout', 'position'];
-    final byStyle = <String, Map<String, dynamic>>{};
-    final raw = _comparison?['strategies'];
-    if (raw is List) {
-      for (final row in raw.whereType<Map>()) {
-        final item = row.cast<String, dynamic>();
-        final style = item['style']?.toString() ?? '';
-        if (style.isNotEmpty) byStyle[style] = item;
-      }
-    }
-    String closedLabel(Map<String, dynamic>? row) {
-      final closed = row?['closed_trades'];
-      if (closed is! num || closed <= 0) return '0 yet';
-      return pretty(closed);
-    }
-
-    String rateLabel(Map<String, dynamic>? row) {
-      final rate = row?['total_win_rate'] ?? row?['win_rate'];
-      if (rate is! num) return '—';
-      final closed = row?['closed_trades'];
-      if (closed is! num || closed <= 0) return '—';
-      return '${(rate * 100).round()}%';
-    }
-
-    String nameFor(String style) {
-      final row = byStyle[style];
-      return row?['style_label']?.toString() ??
-          switch (style) {
-            'swing' => 'Swing trades',
-            'liquidity' => 'Liquidity',
-            'trendline' => 'Trendline',
-            'price' => 'Price action',
-            'breakout' => 'Breakout',
-            'position' => 'Position trades',
-            _ => style,
-          };
-    }
-
-    final rows = [
-      for (final style in order)
-        (nameFor(style), rateLabel(byStyle[style]), closedLabel(byStyle[style])),
-    ];
-
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('So far achieved win rate', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
-          const SizedBox(height: 10),
-          Table(
-            columnWidths: const {
-              0: FlexColumnWidth(2.2),
-              1: FlexColumnWidth(1.1),
-              2: FlexColumnWidth(1.3),
-            },
-            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-            children: [
-              const TableRow(
-                children: [
-                  Padding(
-                    padding: EdgeInsets.only(bottom: 8),
-                    child: Text('Strategy', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFD4A853))),
-                  ),
-                  Padding(
-                    padding: EdgeInsets.only(bottom: 8),
-                    child: Text('Win rate', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFD4A853))),
-                  ),
-                  Padding(
-                    padding: EdgeInsets.only(bottom: 8),
-                    child: Text('Closed sample', style: TextStyle(fontWeight: FontWeight.w800, color: Color(0xFFD4A853))),
-                  ),
-                ],
-              ),
-              for (final row in rows)
-                TableRow(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 5),
-                      child: Text(row.$1, style: const TextStyle(fontWeight: FontWeight.w700)),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 5),
-                      child: Text(row.$2, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 5),
-                      child: Text(row.$3, style: const TextStyle(color: Color(0xFF8B98A5))),
-                    ),
-                  ],
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
   }
 
   List<Widget> _follow(Map<String, dynamic> shown, Map<String, dynamic>? overall) {
@@ -1203,321 +1030,6 @@ class _HomePageState extends State<HomePage> {
             Text(pretty(price), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
             Text(name == 'Entry' ? 'Tap to copy' : _resultLabel(price, entry, action), style: TextStyle(color: _resultLabel(price, entry, action).startsWith('Win') ? const Color(0xFF3DD68C) : color)),
           ],
-        ),
-      ),
-    );
-  }
-
-  double _readyGateFor(String style) {
-    if (style == 'trendline') return 0.68;
-    if (style == 'breakout') return 0.65;
-    if (style == 'price') return 0.62;
-    return 0.62;
-  }
-
-  Map<String, dynamic>? _strategyFor(String style) {
-    final raw = _comparison?['strategies'];
-    if (raw is! List) return null;
-    for (final row in raw.whereType<Map>()) {
-      final item = row.cast<String, dynamic>();
-      if (item['style']?.toString() == style) return item;
-    }
-    return null;
-  }
-
-  Widget _deskWinRateBanner() {
-    final row = _strategyFor(widget.style);
-    final rate = row?['total_win_rate'] ?? row?['win_rate'];
-    final wins = row?['total_wins'] ?? row?['wins'];
-    final closed = row?['closed_trades'];
-    final losses = row?['total_losses'];
-    final label = row?['style_label']?.toString() ?? widget.style;
-    final gate = _readyGateFor(widget.style);
-    final clears = rate is num && closed is num && closed >= 10 && rate >= gate;
-    final tone = rate is! num
-        ? const Color(0xFF8B98A5)
-        : clears
-            ? const Color(0xFF3DD68C)
-            : const Color(0xFFE6B84D);
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF143047), Color(0xFF0A1A2A)],
-        ),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: tone.withValues(alpha: 0.5)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('$label · total win rate achieved', style: TextStyle(color: tone, fontWeight: FontWeight.w700, fontSize: 12)),
-                const SizedBox(height: 4),
-                Text(
-                  wins is num && closed is num
-                      ? '${pretty(wins)} wins · ${pretty(losses ?? (closed - wins))} losses · ${pretty(closed)} closed so far'
-                      : 'Waiting for closed track-record sample…',
-                  style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          Text(
-            _rate(rate),
-            style: TextStyle(color: tone, fontSize: 32, fontWeight: FontWeight.w800, letterSpacing: -0.8),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _bestPanel() {
-    final raw = _comparison?['strategies'];
-    final list = raw is List ? raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList() : <Map<String, dynamic>>[];
-    if (list.isEmpty) {
-      return const Panel(child: Text('Total win rates are still loading from the same Yahoo prices…'));
-    }
-    final ranked = [...list]..sort((a, b) {
-      final left = a['total_win_rate'] is num
-          ? (a['total_win_rate'] as num).toDouble()
-          : a['win_rate'] is num
-              ? (a['win_rate'] as num).toDouble()
-              : -1;
-      final right = b['total_win_rate'] is num
-          ? (b['total_win_rate'] as num).toDouble()
-          : b['win_rate'] is num
-              ? (b['win_rate'] as num).toDouble()
-              : -1;
-      final byRate = right.compareTo(left);
-      if (byRate != 0) return byRate;
-      final leftClosed = a['closed_trades'] is num ? (a['closed_trades'] as num).toInt() : 0;
-      final rightClosed = b['closed_trades'] is num ? (b['closed_trades'] as num).toInt() : 0;
-      return rightClosed.compareTo(leftClosed);
-    });
-    final best = ranked.first;
-    final label = best['style_label']?.toString() ?? 'Liquidity';
-    final style = best['style']?.toString() ?? 'liquidity';
-    final totals = (_comparison?['strategy_totals'] as Map?)?.cast<String, dynamic>();
-    final overallRate = totals?['total_win_rate'] ?? _comparison?['total_win_rate'];
-    final overallWins = totals?['wins'];
-    final overallClosed = totals?['closed_trades'];
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text('Total win rate achieved', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
-          const SizedBox(height: 4),
-          Text(
-            'Closed track-record results so far on watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), recent form, live quote, RR ≥ 1.35, profit factor, TP1 rate, freshness, and expectancy.',
-            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
-          ),
-          if (_comparison?['scoreboard_updated_at'] != null) ...[
-            const SizedBox(height: 4),
-            Builder(
-              builder: (context) {
-                final at = DateTime.tryParse(_comparison!['scoreboard_updated_at'].toString());
-                if (at == null) return const SizedBox.shrink();
-                return Text(
-                  'Updated ${_pktLabel(at.toLocal())}',
-                  style: const TextStyle(color: Color(0xFF6A7A88), fontSize: 11),
-                );
-              },
-            ),
-          ],
-          const SizedBox(height: 12),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFF10263A), Color(0xFF07111F)],
-              ),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFD4A853).withValues(alpha: 0.45)),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('All strategies combined', style: TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12)),
-                      const SizedBox(height: 4),
-                      Text(
-                        overallWins is num && overallClosed is num
-                            ? '${pretty(overallWins)} wins / ${pretty(overallClosed)} closed so far'
-                            : 'Combined closed sample across desks',
-                        style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ),
-                Text(
-                  _rate(overallRate),
-                  style: const TextStyle(color: Color(0xFFD4A853), fontSize: 34, fontWeight: FontWeight.w800, letterSpacing: -0.8),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (final row in ranked) _strategyRateRow(row),
-          const SizedBox(height: 12),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF07111F),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFF3DD68C).withValues(alpha: 0.35)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Highest so far · $label ${_rate(best['total_win_rate'] ?? best['win_rate'])}',
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${pretty(best['total_wins'] ?? best['wins'])} wins / ${pretty(best['closed_trades'])} closed · avg ${pretty(best['expectancy'])}% · PF ${pretty(best['profit_factor'])} · max DD ${_fraction(best['max_drawdown_fraction'])}',
-                  style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Yahoo Finance prices, not Exness quotes. Comparison only — not a profit promise. No order is sent.',
-            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
-          ),
-          const SizedBox(height: 10),
-          FilledButton(
-            onPressed: widget.onStyle == null || widget.style == style ? null : () => widget.onStyle!(style),
-            child: Text(widget.style == style ? '$label is open' : 'Open $label'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _strategyRateRow(Map<String, dynamic> row) {
-    final style = row['style']?.toString() ?? 'liquidity';
-    final name = row['style_label']?.toString() ?? style;
-    final closed = row['closed_trades'] is num ? (row['closed_trades'] as num).toInt() : 0;
-    final wins = row['total_wins'] is num
-        ? (row['total_wins'] as num).toInt()
-        : row['wins'] is num
-            ? (row['wins'] as num).toInt()
-            : null;
-    final losses = row['total_losses'] is num
-        ? (row['total_losses'] as num).toInt()
-        : wins == null
-            ? null
-            : (closed - wins);
-    final rate = row['total_win_rate'] ?? row['win_rate'];
-    final gate = _readyGateFor(style);
-    final minClosed = style == 'trendline'
-        ? 16
-        : style == 'breakout'
-            ? 18
-            : style == 'position'
-                ? 12
-                : 16;
-    final clears = rate is num && closed >= minClosed && rate >= gate;
-    final pending = row['pending'] == true;
-    final active = !_isHome && widget.style == style;
-    final tone = pending
-        ? const Color(0xFFE6B84D)
-        : closed == 0
-            ? const Color(0xFF8B98A5)
-            : clears
-                ? const Color(0xFF3DD68C)
-                : const Color(0xFFE6B84D);
-    final status = pending
-        ? 'daily sample still loading'
-        : closed == 0
-            ? 'no closed sample yet'
-            : closed < minClosed
-                ? 'need $minClosed+ closed for ready'
-                : clears
-                    ? 'clears ready gate'
-                    : 'below ${(gate * 100).round()}% ready gate';
-    final progress = rate is num ? (rate / gate).clamp(0.0, 1.0) : 0.0;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: widget.onStyle == null || widget.style == style ? null : () => widget.onStyle!(style),
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            decoration: BoxDecoration(
-              color: active ? const Color(0xFF12283C) : const Color(0xFF0A1A2A),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: active ? const Color(0xFFD4A853) : tone.withValues(alpha: 0.45), width: active ? 1.5 : 1),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(name, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-                          const SizedBox(height: 2),
-                          const Text('Total win rate achieved so far', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
-                          const SizedBox(height: 4),
-                          Text(
-                            wins == null
-                                ? '$closed closed · $status'
-                                : '$wins wins · ${losses ?? '—'} losses · $closed closed',
-                            style: TextStyle(color: tone, fontSize: 12, fontWeight: FontWeight.w600),
-                          ),
-                          Text(status, style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
-                        ],
-                      ),
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(
-                          _rate(rate),
-                          style: TextStyle(color: tone, fontSize: 28, fontWeight: FontWeight.w800, letterSpacing: -0.6),
-                        ),
-                        Text(
-                          'gate ${(gate * 100).round()}%',
-                          style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: LinearProgressIndicator(
-                    value: pending || closed == 0 ? null : progress,
-                    minHeight: 5,
-                    backgroundColor: const Color(0xFF13273A),
-                    color: tone,
-                  ),
-                ),
-              ],
-            ),
-          ),
         ),
       ),
     );
@@ -2217,8 +1729,4 @@ class _HomePageState extends State<HomePage> {
     return '${percent.toStringAsFixed(0)}%';
   }
 
-  String _fraction(Object? value) {
-    if (value is! num) return '—';
-    return '${(value * 100).toStringAsFixed(0)}%';
-  }
 }
