@@ -147,6 +147,7 @@ class _HomePageState extends State<HomePage> {
         if (!mounted || gen != _loadGen) return;
         _lastHomeScan = DateTime.now().toUtc();
         tradeRows = _rows(comparison);
+        unawaited(_persistScoreboard(comparison));
         board = {
           ...comparison,
           'style': 'home',
@@ -165,13 +166,16 @@ class _HomePageState extends State<HomePage> {
           'rows': tradeRows,
           'trades': tradeRows,
           'strategies': (_comparison?['strategies'] as List?) ?? const [],
+          'strategy_totals': _comparison?['strategy_totals'],
+          'total_win_rate': _comparison?['total_win_rate'],
+          'scoreboard_updated_at': _comparison?['scoreboard_updated_at'],
           'gated_count': board['gated_count'],
           'symbols_total': board['symbols_total'],
           'symbols_live': board['symbols_live'],
           'symbols_unavailable': board['symbols_unavailable'],
         };
-        // Refresh strategy win-rate scoreboard about every 48s without blocking the desk.
-        if (gen % 6 == 1) {
+        // Refresh strategy win-rate scoreboard about every 24s without blocking the desk.
+        if (gen % 3 == 1) {
           try {
             final all = await widget.api.getJson('/api/observer?style=all&trail=$trail');
             final strategies = all['strategies'];
@@ -179,7 +183,11 @@ class _HomePageState extends State<HomePage> {
               comparison = {
                 ...comparison,
                 'strategies': strategies,
+                'strategy_totals': all['strategy_totals'],
+                'total_win_rate': all['total_win_rate'],
+                'scoreboard_updated_at': all['scoreboard_updated_at'],
               };
+              unawaited(_persistScoreboard(comparison));
             }
           } on ApiException {
             // Keep last scoreboard.
@@ -382,7 +390,7 @@ class _HomePageState extends State<HomePage> {
       return 'Quotes are still catching up ($unavailable of $total pairs unavailable). Ready tickets appear when a setup clears the accuracy gates.';
     }
     if (gated > 0) {
-      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate, recent form, RR ≥ 1.30, risk, live quote, profit factor, or expectancy). Open a desk to see which pairs were held back.';
+      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate, recent form, RR ≥ 1.30, risk, live quote, profit factor, TP1 rate, freshness, or expectancy). Open a desk to see which pairs were held back.';
     }
     if (unavailable > 0) {
       return 'No fresh trade is ready. $unavailable pair${unavailable == 1 ? '' : 's'} still catching quotes; others have no setup that clears the gates.';
@@ -486,8 +494,33 @@ class _HomePageState extends State<HomePage> {
             .toList();
       }
     }
+    final cachedScoreboard = prefs.getString('strategy-scoreboard');
+    if (cachedScoreboard != null && cachedScoreboard.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(cachedScoreboard);
+        if (decoded is Map) {
+          _comparison = decoded.cast<String, dynamic>();
+        }
+      } catch (_) {
+        // Ignore a corrupt local scoreboard cache.
+      }
+    }
     _syncDismissalsToWorker();
     setState(() {});
+  }
+
+  Future<void> _persistScoreboard(Map<String, dynamic> comparison) async {
+    final strategies = comparison['strategies'];
+    if (strategies is! List || strategies.isEmpty) return;
+    final payload = {
+      'strategies': strategies,
+      'strategy_totals': comparison['strategy_totals'],
+      'total_win_rate': comparison['total_win_rate'],
+      'scoreboard_updated_at': comparison['scoreboard_updated_at'] ?? DateTime.now().toUtc().toIso8601String(),
+    };
+    final prefs = _prefsHold ?? await SharedPreferences.getInstance();
+    _prefsHold = prefs;
+    await prefs.setString('strategy-scoreboard', jsonEncode(payload));
   }
 
   Duration _readyWindowFor(Map<String, dynamic> row) {
@@ -790,7 +823,15 @@ class _HomePageState extends State<HomePage> {
         final details = _details(shown, pairs, tools, follow);
         final scoreboard = Padding(
           padding: const EdgeInsets.only(bottom: 10),
-          child: _bestPanel(),
+          child: Column(
+            children: [
+              if (!_isHome) ...[
+                _deskWinRateBanner(),
+                const SizedBox(height: 8),
+              ],
+              _bestPanel(),
+            ],
+          ),
         );
         if (!wide) {
           return ListView(
@@ -1000,6 +1041,68 @@ class _HomePageState extends State<HomePage> {
     return 0.6;
   }
 
+  Map<String, dynamic>? _strategyFor(String style) {
+    final raw = _comparison?['strategies'];
+    if (raw is! List) return null;
+    for (final row in raw.whereType<Map>()) {
+      final item = row.cast<String, dynamic>();
+      if (item['style']?.toString() == style) return item;
+    }
+    return null;
+  }
+
+  Widget _deskWinRateBanner() {
+    final row = _strategyFor(widget.style);
+    final rate = row?['total_win_rate'] ?? row?['win_rate'];
+    final wins = row?['total_wins'] ?? row?['wins'];
+    final closed = row?['closed_trades'];
+    final losses = row?['total_losses'];
+    final label = row?['style_label']?.toString() ?? widget.style;
+    final gate = _readyGateFor(widget.style);
+    final clears = rate is num && closed is num && closed >= 10 && rate >= gate;
+    final tone = rate is! num
+        ? const Color(0xFF8B98A5)
+        : clears
+            ? const Color(0xFF3DD68C)
+            : const Color(0xFFE6B84D);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF143047), Color(0xFF0A1A2A)],
+        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: tone.withValues(alpha: 0.5)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('$label · total win rate achieved', style: TextStyle(color: tone, fontWeight: FontWeight.w700, fontSize: 12)),
+                const SizedBox(height: 4),
+                Text(
+                  wins is num && closed is num
+                      ? '${pretty(wins)} wins · ${pretty(losses ?? (closed - wins))} losses · ${pretty(closed)} closed so far'
+                      : 'Waiting for closed track-record sample…',
+                  style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            _rate(rate),
+            style: TextStyle(color: tone, fontSize: 32, fontWeight: FontWeight.w800, letterSpacing: -0.8),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _bestPanel() {
     final raw = _comparison?['strategies'];
     final list = raw is List ? raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList() : <Map<String, dynamic>>[];
@@ -1037,9 +1140,22 @@ class _HomePageState extends State<HomePage> {
           const Text('Total win rate achieved', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
           const SizedBox(height: 4),
           Text(
-            'Closed track-record results so far on watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), recent form, live quote, RR ≥ 1.30, profit factor, and expectancy.',
+            'Closed track-record results so far on watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), recent form, live quote, RR ≥ 1.30, profit factor, TP1 rate, freshness, and expectancy.',
             style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
           ),
+          if (_comparison?['scoreboard_updated_at'] != null) ...[
+            const SizedBox(height: 4),
+            Builder(
+              builder: (context) {
+                final at = DateTime.tryParse(_comparison!['scoreboard_updated_at'].toString());
+                if (at == null) return const SizedBox.shrink();
+                return Text(
+                  'Updated ${_pktLabel(at.toLocal())}',
+                  style: const TextStyle(color: Color(0xFF6A7A88), fontSize: 11),
+                );
+              },
+            ),
+          ],
           const SizedBox(height: 12),
           Container(
             width: double.infinity,
