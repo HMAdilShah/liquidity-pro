@@ -416,7 +416,7 @@ class _HomePageState extends State<HomePage> {
       return 'Quotes are still catching up ($unavailable of $total pairs unavailable). Ready tickets appear when a setup clears the accuracy gates.';
     }
     if (gated > 0) {
-      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate, recent form, RR ≥ 1.30, risk, live quote, profit factor, TP1 rate, freshness, or expectancy). Open a desk to see which pairs were held back.';
+      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate, recent form, RR ≥ 1.35, risk, live quote, profit factor, TP1 rate, freshness, or expectancy). Open a desk to see which pairs were held back.';
     }
     if (unavailable > 0) {
       return 'No fresh trade is ready. $unavailable pair${unavailable == 1 ? '' : 's'} still catching quotes; others have no setup that clears the gates.';
@@ -1186,9 +1186,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   double _readyGateFor(String style) {
-    if (style == 'trendline') return 0.64;
-    if (style == 'breakout') return 0.62;
-    return 0.6;
+    if (style == 'trendline') return 0.68;
+    if (style == 'breakout') return 0.65;
+    if (style == 'price') return 0.62;
+    return 0.62;
   }
 
   Map<String, dynamic>? _strategyFor(String style) {
@@ -1290,7 +1291,7 @@ class _HomePageState extends State<HomePage> {
           const Text('Total win rate achieved', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.2)),
           const SizedBox(height: 4),
           Text(
-            'Closed track-record results so far on watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), recent form, live quote, RR ≥ 1.30, profit factor, TP1 rate, freshness, and expectancy.',
+            'Closed track-record results so far on watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), recent form, live quote, RR ≥ 1.35, profit factor, TP1 rate, freshness, and expectancy.',
             style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
           ),
           if (_comparison?['scoreboard_updated_at'] != null) ...[
@@ -1401,12 +1402,12 @@ class _HomePageState extends State<HomePage> {
     final rate = row['total_win_rate'] ?? row['win_rate'];
     final gate = _readyGateFor(style);
     final minClosed = style == 'trendline'
-        ? 14
+        ? 16
         : style == 'breakout'
-            ? 16
+            ? 18
             : style == 'position'
-                ? 10
-                : 14;
+                ? 12
+                : 16;
     final clears = rate is num && closed >= minClosed && rate >= gate;
     final pending = row['pending'] == true;
     final active = !_isHome && widget.style == style;
@@ -1577,7 +1578,7 @@ class _HomePageState extends State<HomePage> {
           children: [
             StatusPill(label: _isHome ? '${widget.enabled.length} DESKS ON' : (widget.style).toUpperCase(), tone: 'live'),
             if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
-            const StatusPill(label: 'RR ≥ 1.30', tone: 'wait'),
+            const StatusPill(label: 'RR ≥ 1.35', tone: 'wait'),
           ],
         ),
         const SizedBox(height: 8),
