@@ -994,7 +994,11 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  double _readyGateFor(String style) => style == 'trendline' ? 0.62 : 0.58;
+  double _readyGateFor(String style) {
+    if (style == 'trendline') return 0.62;
+    if (style == 'breakout') return 0.6;
+    return 0.58;
+  }
 
   Widget _bestPanel() {
     final raw = _comparison?['strategies'];
@@ -1021,7 +1025,7 @@ class _HomePageState extends State<HomePage> {
           const Text('Strategy win rates', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
           const SizedBox(height: 4),
           Text(
-            'Live track record on the watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Trendline ${(_readyGateFor('trendline') * 100).round()}%+), a live quote, and RR ≥ 1.2.',
+            'Live track record on the watched Exness-listed symbols. Ready tickets need ${(_readyGateFor('liquidity') * 100).round()}%+ (Breakout ${(_readyGateFor('breakout') * 100).round()}%+, Trendline ${(_readyGateFor('trendline') * 100).round()}%+), a live quote, and RR ≥ 1.2.',
             style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
           ),
           const SizedBox(height: 10),
@@ -1057,20 +1061,33 @@ class _HomePageState extends State<HomePage> {
     final wins = row['wins'] is num ? (row['wins'] as num).toInt() : null;
     final rate = row['win_rate'];
     final gate = _readyGateFor(style);
-    final minClosed = style == 'trendline' ? 14 : style == 'position' ? 10 : 14;
+    final minClosed = style == 'trendline'
+        ? 14
+        : style == 'breakout'
+            ? 16
+            : style == 'position'
+                ? 10
+                : 14;
     final clears = rate is num && closed >= minClosed && rate >= gate;
-    final tone = closed == 0
-        ? const Color(0xFF8B98A5)
-        : clears
-            ? const Color(0xFF3DD68C)
-            : const Color(0xFFE6B84D);
-    final status = closed == 0
-        ? 'no closed sample yet'
-        : closed < minClosed
-            ? 'need $minClosed+ closed for ready'
+    final pending = row['pending'] == true;
+    final expectancy = row['expectancy'];
+    final tone = pending
+        ? const Color(0xFFE6B84D)
+        : closed == 0
+            ? const Color(0xFF8B98A5)
             : clears
-                ? 'clears ready gate'
-                : 'below ${(gate * 100).round()}% ready gate';
+                ? const Color(0xFF3DD68C)
+                : const Color(0xFFE6B84D);
+    final status = pending
+        ? 'daily sample still loading'
+        : closed == 0
+            ? 'no closed sample yet'
+            : closed < minClosed
+                ? 'need $minClosed+ closed for ready'
+                : clears
+                    ? 'clears ready gate'
+                    : 'below ${(gate * 100).round()}% ready gate';
+    final expectText = expectancy is num ? ' · avg ${pretty(expectancy)}%' : '';
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Container(
@@ -1089,7 +1106,9 @@ class _HomePageState extends State<HomePage> {
                 children: [
                   Text(name, style: const TextStyle(fontWeight: FontWeight.w700)),
                   Text(
-                    wins == null ? '$closed closed · $status' : '$wins wins / $closed closed · $status',
+                    wins == null
+                        ? '$closed closed · $status$expectText'
+                        : '$wins wins / $closed closed · $status$expectText',
                     style: TextStyle(color: tone, fontSize: 12),
                   ),
                 ],
