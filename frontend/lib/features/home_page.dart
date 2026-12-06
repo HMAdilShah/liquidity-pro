@@ -16,7 +16,7 @@ class HomePage extends StatefulWidget {
     required this.api,
     this.style = 'home',
     this.onStyle,
-    this.enabled = const {'liquidity', 'price', 'swing', 'position'},
+    this.enabled = const {'liquidity', 'price', 'swing', 'breakout', 'position'},
     this.weekendSession = true,
     this.chartVisible = true,
     this.alertSound = 'siren',
@@ -64,12 +64,14 @@ class _HomePageState extends State<HomePage> {
   Timer? _alertPing;
   int _loadGen = 0;
   String _pairQuery = '';
+  String? _lastChartKey;
 
   @override
   void initState() {
     super.initState();
     _alertPermission = alertPermission();
     configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
+    listenAlertDismissals(_onWorkerDismiss);
     pingAlertWorker();
     _loadTodo().then((_) {
       if (mounted) _load();
@@ -122,13 +124,15 @@ class _HomePageState extends State<HomePage> {
     try {
       final trail = _trail ? '1' : '0';
       late final Map<String, dynamic> board;
-      Map<String, dynamic> orders;
+      late final List<Map<String, dynamic>> tradeRows;
+      Map<String, dynamic> comparison = _comparison ?? const {};
+      final fullUniverse = _isHome;
       if (_isHome) {
-        orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+        comparison = await widget.api.getJson('/api/observer?style=all&trail=$trail');
         if (!mounted || gen != _loadGen) return;
-        final tradeRows = _rows(orders);
+        tradeRows = _rows(comparison);
         board = {
-          ...orders,
+          ...comparison,
           'style': 'home',
           'style_label': 'Home',
           'title': 'Home',
@@ -140,27 +144,33 @@ class _HomePageState extends State<HomePage> {
         // Desk board is the critical path; avoid a full-universe scan on every 8s poll.
         board = await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
         if (!mounted || gen != _loadGen) return;
-        final deskRows = _rows(board);
-        orders = {
-          'rows': deskRows,
-          'trades': deskRows,
-          'strategies': (_comparison?['strategies'] as List?) ?? const [],
-        };
-        // Refresh all-desk comparison about every 24s for the strategies strip.
+        tradeRows = _rows(board);
+        // Refresh all-desk comparison about every 24s for the strategies strip only.
         if (gen % 3 == 1) {
           try {
-            orders = await widget.api.getJson('/api/observer?style=all&trail=$trail');
+            comparison = await widget.api.getJson('/api/observer?style=all&trail=$trail');
           } on ApiException {
             // Keep desk rows; strategies strip stays on last good comparison.
           }
+        } else {
+          comparison = {
+            'rows': tradeRows,
+            'trades': tradeRows,
+            'strategies': (_comparison?['strategies'] as List?) ?? const [],
+            'gated_count': board['gated_count'],
+            'symbols_total': board['symbols_total'],
+            'symbols_live': board['symbols_live'],
+            'symbols_unavailable': board['symbols_unavailable'],
+          };
         }
         if (!mounted || gen != _loadGen) return;
       }
-      final tradeRows = _rows(orders);
       final rows = _rows(board);
       final sessionRows = rows.where(_sessionAllows).toList();
+      _pruneClearedIds();
+      // SW owns sirens while the tab is open; Flutter only tracks local nag state.
       _noticeReady(tradeRows);
-      _dropExpired(tradeRows);
+      _dropExpired(tradeRows, fullUniverse: fullUniverse);
       final readyRows = _readyRowsFrom(tradeRows);
       Map<String, dynamic>? chartTrade;
       for (final row in readyRows) {
@@ -188,35 +198,40 @@ class _HomePageState extends State<HomePage> {
           follow?['instrument_id']?.toString() ??
           drawn?['instrument_id']?.toString() ??
           (sessionRows.isEmpty ? null : sessionRows.first['instrument_id']?.toString());
-      Map<String, dynamic>? chart;
+      Map<String, dynamic>? chart = _chart;
       if (widget.chartVisible && preferred != null) {
         final chartStyle = chartTrade?['style']?.toString() ?? widget.style;
-        final timeframe = chartStyle == 'position' ? 'D1' : 'M15';
-        try {
-          chart = await widget.api.getJson('/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle');
-          if (chartTrade != null) {
-            final rawDecision = (chart['decision'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
-            chart['decision'] = {
-              ...rawDecision,
-              'action': chartTrade['action'],
-              'entry': chartTrade['entry'],
-              'stop': chartTrade['original_stop'] ?? chartTrade['stop'],
-              'tp1': chartTrade['tp1'],
-              'tp2': chartTrade['tp2'],
-              'tp3': chartTrade['tp3'],
-              'order_valid': true,
-            };
-            chart['ticket_style'] = chartTrade['style_label'];
+        final chartKey = '$preferred|$chartStyle|${chartTrade?['setup_time'] ?? ''}';
+        final shouldReloadChart = _chart == null || chartKey != _lastChartKey || gen % 3 == 1;
+        if (shouldReloadChart) {
+          final timeframe = chartStyle == 'position' ? 'D1' : 'M15';
+          try {
+            chart = await widget.api.getJson('/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle');
+            _lastChartKey = chartKey;
+            if (chartTrade != null) {
+              final rawDecision = (chart['decision'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+              chart['decision'] = {
+                ...rawDecision,
+                'action': chartTrade['action'],
+                'entry': chartTrade['entry'],
+                'stop': chartTrade['original_stop'] ?? chartTrade['stop'],
+                'tp1': chartTrade['tp1'],
+                'tp2': chartTrade['tp2'],
+                'tp3': chartTrade['tp3'],
+                'order_valid': true,
+              };
+              chart['ticket_style'] = chartTrade['style_label'];
+            }
+          } on ApiException {
+            chart = _chart;
           }
-        } on ApiException {
-          chart = _chart;
         }
       }
       if (!mounted || gen != _loadGen) return;
       setState(() {
         _board = board;
         _orders = tradeRows;
-        _comparison = orders;
+        _comparison = comparison;
         _selected = preferred;
         _chart = chart;
         _error = null;
@@ -293,8 +308,8 @@ class _HomePageState extends State<HomePage> {
       '${row['style'] ?? widget.style}:${row['instrument_id']}:${row['action'] ?? ''}:${row['setup_time'] ?? row['candle_time'] ?? row['entry']}';
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
-    var play = false;
-    Map<String, dynamic>? firstNew;
+    // Service worker owns OS notifications + siren. Flutter only tracks which
+    // tickets are in the ready window so dismiss sync stays accurate.
     final now = DateTime.now().toUtc();
     for (final row in rows) {
       if (!_showInList(row)) continue;
@@ -304,30 +319,86 @@ class _HomePageState extends State<HomePage> {
       if (!due) continue;
       _heard.add(id);
       _lastNag[id] = now;
-      play = true;
-      firstNew ??= row;
     }
-    // Drop nag timers for tickets that are no longer open/ready.
     final live = {for (final row in rows.where(_showInList)) _tradeId(row)};
     _lastNag.removeWhere((id, _) => !live.contains(id));
-    if (_heardReady && play) {
-      playReadySound(widget.alertSound);
-      Future<void>.delayed(const Duration(seconds: 12), () {
-        if (!mounted) return;
-        playReadySound(widget.alertSound);
-      });
-      if (firstNew != null) {
-        final action = firstNew['action']?.toString() ?? 'Plan';
-        final symbol = firstNew['instrument_id']?.toString() ?? '';
-        showSignalNotice(
-          'Ready $action $symbol',
-          'Entry ${firstNew['entry']}  SL ${firstNew['stop']}  TP1 ${firstNew['tp1']}  TP2 ${firstNew['tp2']}  TP3 ${firstNew['tp3']}',
-          _tradeId(firstNew),
-        );
-      }
-      _syncDismissalsToWorker();
-    }
+    if (_heardReady) _syncDismissalsToWorker();
     _heardReady = true;
+  }
+
+  void _onWorkerDismiss(String id) {
+    if (id.isEmpty) return;
+    if (!mounted) {
+      _clearedIds.add(id);
+      _lastNag.remove(id);
+      return;
+    }
+    setState(() {
+      _clearedIds.add(id);
+      _lastNag.remove(id);
+    });
+    _prefsHold?.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+    _syncDismissalsToWorker();
+  }
+
+  String _emptyReadyCopy() {
+    if (widget.enabled.isEmpty) return 'Every desk is off. Turn one on in Settings.';
+    if (_isWeekendPkt && !widget.weekendSession) {
+      return 'Weekend session is off. No weekend trade will appear.';
+    }
+    if (_loading || (_orders.isEmpty && (_board == null || _board!['rows'] == null))) {
+      return 'Still loading quotes across the watched pairs…';
+    }
+    final meta = _board ?? _comparison ?? const <String, dynamic>{};
+    final unavailable = (meta['symbols_unavailable'] as num?)?.toInt() ?? 0;
+    final live = (meta['symbols_live'] as num?)?.toInt() ?? 0;
+    final total = (meta['symbols_total'] as num?)?.toInt() ?? 0;
+    final gated = (meta['gated_count'] as num?)?.toInt() ?? 0;
+    if (total > 0 && live == 0 && unavailable > 0) {
+      return 'Quotes are still catching up ($unavailable of $total pairs unavailable). Ready tickets appear when a setup clears the accuracy gates.';
+    }
+    if (gated > 0) {
+      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind the win-rate / expectancy gates.';
+    }
+    if (unavailable > 0) {
+      return 'No fresh trade is ready. $unavailable pair${unavailable == 1 ? '' : 's'} still catching quotes; others have no setup that clears the gates.';
+    }
+    return 'No fresh trade is ready to place for the active desks and session.';
+  }
+
+  void _pruneClearedIds() {
+    if (_clearedIds.isEmpty) return;
+    final now = DateTime.now().toUtc();
+    final keep = <String>{};
+    for (final id in _clearedIds) {
+      final setup = _setupFromTradeId(id);
+      if (setup == null) {
+        keep.add(id);
+        continue;
+      }
+      final style = id.split(':').first;
+      final close = style == 'position' ? const Duration(days: 1) : const Duration(minutes: 15);
+      final ready = style == 'position' ? _positionReadyWindow : _readyWindow;
+      // Keep dismissals through the ready window plus a short buffer.
+      if (now.difference(setup.add(close)) <= ready + const Duration(hours: 6)) {
+        keep.add(id);
+      }
+    }
+    if (keep.length == _clearedIds.length) return;
+    _clearedIds
+      ..clear()
+      ..addAll(keep);
+    _prefsHold?.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+  }
+
+  DateTime? _setupFromTradeId(String id) {
+    final first = id.indexOf(':');
+    if (first < 0) return null;
+    final second = id.indexOf(':', first + 1);
+    if (second < 0) return null;
+    final third = id.indexOf(':', second + 1);
+    if (third < 0) return null;
+    return DateTime.tryParse(id.substring(third + 1));
   }
 
   void _silenceTrade(String id) {
@@ -486,7 +557,8 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _clearFromNow() async {
     final now = DateTime.now().toUtc();
-    final ids = _orders.map(_tradeId).toSet();
+    // Only clear tickets currently shown as ready on this desk/home view.
+    final ids = _orders.where(_showInList).map(_tradeId).toSet();
     setState(() {
       _clearedAt = now;
       _clearedIds.addAll(ids);
@@ -529,13 +601,23 @@ class _HomePageState extends State<HomePage> {
     return false;
   }
 
-  void _dropExpired(List<Map<String, dynamic>> rows) {
+  void _dropExpired(List<Map<String, dynamic>> rows, {required bool fullUniverse}) {
     final byId = {for (final row in rows) _tradeId(row): row};
     final remove = <String>[];
     for (final entry in _todoStatus.entries) {
       final row = byId[entry.key];
-      if (row != null && row['manage_stage'] == 'closed') remove.add(entry.key);
-      if (row == null && entry.value == 'open') remove.add(entry.key);
+      if (row != null && row['manage_stage'] == 'closed') {
+        remove.add(entry.key);
+        continue;
+      }
+      // Desk-only snapshots must not wipe open todos that belong to other desks.
+      if (row == null && entry.value == 'open') {
+        if (!fullUniverse) {
+          final style = entry.key.split(':').first;
+          if (style != widget.style) continue;
+        }
+        remove.add(entry.key);
+      }
     }
     for (final id in remove) {
       _todoStatus.remove(id);
@@ -996,18 +1078,7 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 8),
         if (available.isEmpty)
           Panel(
-            child: Text(
-              widget.enabled.isEmpty
-                  ? 'Every desk is off. Turn one on in Settings.'
-                  : _isWeekendPkt && !widget.weekendSession
-                      ? 'Weekend session is off. No weekend trade will appear.'
-                      : _loading || (_orders.isEmpty && (_board == null || _board!['rows'] == null))
-                          ? 'Still loading quotes across the watched pairs…'
-                          : _orders.any((row) => row['data_status']?.toString() == 'unavailable') &&
-                                  !_orders.any((row) => row['action'] == 'BUY' || row['action'] == 'SELL')
-                              ? 'Quotes are still catching up on some pairs. Ready tickets will appear when a setup clears the accuracy gates.'
-                              : 'No fresh trade is ready to place for the active desks and session.',
-            ),
+            child: Text(_emptyReadyCopy()),
           ),
         ...cards,
         const SizedBox(height: 10),

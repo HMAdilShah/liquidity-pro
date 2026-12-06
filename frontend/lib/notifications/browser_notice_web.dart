@@ -11,6 +11,7 @@ extension type LiquidityAlerts._(JSObject _) implements JSObject {
   external void dismiss(JSString ids);
   external void sound(JSString name);
   external void notify(JSString title, JSString body, JSString tag);
+  external void setDismissHandler(JSFunction? fn);
 }
 
 @JS('liquidityAlerts')
@@ -53,6 +54,12 @@ void playReadySound([String name = 'siren']) {
 }
 
 void showSignalNotice(String title, String body, [String tag = 'liquiditypro-ready']) {
-  pingAlertWorker();
+  // Do not ping the worker here — Home already pings on a timer, and the SW owns sirens.
   liquidityAlerts?.notify(title.toJS, body.toJS, tag.toJS);
+}
+
+void listenAlertDismissals(void Function(String id) handler) {
+  liquidityAlerts?.setDismissHandler(((JSString id) {
+    handler(id.toDart);
+  }).toJS);
 }
