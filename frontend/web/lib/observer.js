@@ -517,7 +517,7 @@ const DESK = {
   },
   price: {
     label: "Price action",
-    instruction: "You place every trade. This desk follows an engulfing candle that turns a short push the other way. Entry is that candle's close, and the stop sits beyond the candle. Nothing is sent to a broker.",
+    instruction: "You place every trade. This desk waits for an engulfing candle or a strong rejection wick that turns a short push, with EMA/swing confluence and next-bar hold. Entry is that candle's close, and the stop sits beyond the candle. Nothing is sent to a broker.",
   },
   swing: {
     label: "Swing trades",
@@ -720,6 +720,16 @@ function alertsFromRows(rows) {
   return notices;
 }
 
+function alertsPayload(rows, source, trail = true) {
+  const list = alertsFromRows(rows);
+  return {
+    alerts: list,
+    alert_fast: true,
+    source,
+    ...alertDiagnostics(rows || [], list, source, trail),
+  };
+}
+
 async function orderBoard(trail = true) {
   return withScanLock(() => orderBoardLocked(trail));
 }
@@ -875,7 +885,7 @@ async function orderBoardLocked(trail = true) {
   }
   publishPartial(`orderBoard:${trail}`, early);
   publishPartial(`alertBoard:${trail}`, { rows: early.rows, trail, weekend: early.weekend, alert_fast: true });
-  publishPartial(`alerts:${trail}`, { alerts: alertsFromRows(early.rows), source: "orderBoard_partial" });
+  publishPartial(`alerts:${trail}`, alertsPayload(early.rows, "orderBoard_partial", trail));
   await sleep(0);
 
   // Phase 2: remaining Exness symbols.
@@ -906,6 +916,8 @@ async function orderBoardLocked(trail = true) {
     mid.strategies = (mid.strategies || []).map((row) => (row.style === "position" ? { ...row, pending: true } : row));
   }
   publishPartial(`orderBoard:${trail}`, mid);
+  publishPartial(`alertBoard:${trail}`, { rows: mid.rows, trail, weekend: mid.weekend, alert_fast: true });
+  publishPartial(`alerts:${trail}`, alertsPayload(mid.rows, "orderBoard_m15", trail));
 
   // Daily bars: one-at-a-time for Position desk track records.
   const dailyIds = loaded.map((item) => item.id);
@@ -934,7 +946,10 @@ async function orderBoardLocked(trail = true) {
     position_pending: false,
     scan_phase: "complete",
   };
-  return finishOrderBoard(trail, trades, buckets, meta, quotes);
+  const finalBoard = finishOrderBoard(trail, trades, buckets, meta, quotes);
+  publishPartial(`alertBoard:${trail}`, { rows: finalBoard.rows, trail, weekend: finalBoard.weekend, alert_fast: true });
+  publishPartial(`alerts:${trail}`, alertsPayload(finalBoard.rows, "orderBoard", trail));
+  return finalBoard;
 }
 
 function emptyScore() {
@@ -1046,24 +1061,102 @@ async function dashboard(trail = true) {
   };
 }
 
+function watchPulseFromWarm(trail = true) {
+  // Snapshot majors from warm M15 cache so /api/alerts proves the watcher is alive
+  // even when nothing clears ready gates (e.g. BTC moved but desks are waiting).
+  const majors = ["BTCUSD", "ETHUSD", "XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "US30", "USTEC"]
+    .filter((id) => Object.hasOwn(FEEDS, id));
+  const styles = ["liquidity", "price", "swing", "breakout", "trendline"];
+  const pulse = [];
+  for (const id of majors) {
+    const hit = cache.get(id);
+    const loaded = hit && hit.value && Array.isArray(hit.value.bars) ? hit.value : null;
+    if (!loaded) {
+      pulse.push({
+        instrument_id: id,
+        style: "liquidity",
+        action: "UNAVAILABLE",
+        gate: "cache",
+        gate_detail: "waiting for first Yahoo load",
+        quote_status: "unavailable",
+        price: null,
+        order_valid: false,
+      });
+      continue;
+    }
+    for (const style of styles) {
+      try {
+        const row = rowFromLoaded(id, loaded, trail, style);
+        pulse.push({
+          instrument_id: id,
+          style,
+          style_label: (DESK[style] || {}).label || style,
+          action: row.action,
+          gate: row.gate,
+          gate_detail: row.gate_detail,
+          quote_status: row.quote_status || loaded.status,
+          price: row.price ?? loaded.price,
+          setup_time: row.setup_time,
+          order_valid: Boolean(row.order_valid),
+          win_rate: row.win_rate,
+          closed: row.record?.closed ?? null,
+        });
+      } catch (_) {}
+    }
+  }
+  return pulse;
+}
+
+function alertDiagnostics(rows, alerts, source, trail = true) {
+  const list = Array.isArray(rows) ? rows : [];
+  const liveQuotes = list.filter((row) => row && (row.quote_status === "live" || row.data_status === "live")).length;
+  const pulse = watchPulseFromWarm(trail);
+  const warmMajors = new Set(pulse.filter((row) => row.quote_status === "live" || row.quote_status === "delayed").map((row) => row.instrument_id));
+  const ready = Array.isArray(alerts) ? alerts.length : 0;
+  const waiting = pulse.filter((row) => row.action === "WAITING_FOR_CONFIRMATION").length;
+  const noTrade = pulse.filter((row) => row.action === "NO_TRADE").length;
+  const btc = pulse.filter((row) => row.instrument_id === "BTCUSD");
+  const btcReady = btc.filter((row) => row.order_valid).length;
+  const btcNote = btc.length
+    ? (btcReady
+      ? `BTC has ${btcReady} ready desk${btcReady === 1 ? "" : "s"}.`
+      : `BTC is watched (${btc.map((row) => `${(DESK[row.style] || {}).label || row.style}:${row.gate || row.action}`).slice(0, 4).join(", ")}). Moves alone do not siren.`)
+    : "BTC pulse waiting on first quote load.";
+  return {
+    watching: true,
+    source,
+    ready_count: ready,
+    board_rows: list.length,
+    live_quotes: liveQuotes || warmMajors.size,
+    majors_warm: warmMajors.size,
+    waiting_count: waiting,
+    no_trade_count: noTrade,
+    pulse: pulse.slice(0, 40),
+    checked_at: new Date().toISOString(),
+    note: ready
+      ? `Ready tickets are live — desktop alerts should fire if Allow alerts is on and LiquidityPro stays open. ${btcNote}`
+      : `Background watch is running. No ready ticket clears the accuracy gates right now. ${btcNote}`,
+  };
+}
+
 async function alerts(trail = true) {
   // Prefer a warm Home board so alert pings do not start a second full-universe scan.
   const warm = await cachedOrNull(`orderBoard:${trail}`);
   if (warm) {
     const view = await warm;
     if (view && Array.isArray(view.rows)) {
-      return { alerts: alertsFromRows(view.rows), alert_fast: true, source: "orderBoard" };
+      return alertsPayload(view.rows, "orderBoard", trail);
     }
   }
   const partial = await cachedOrNull(`alertBoard:${trail}`);
   if (partial) {
     const view = await partial;
     if (view && Array.isArray(view.rows)) {
-      return { alerts: alertsFromRows(view.rows), alert_fast: true, source: "alertBoard" };
+      return alertsPayload(view.rows, "alertBoard", trail);
     }
   }
   const view = await cachedResponse(`alertBoard:${trail}`, RESPONSE_TTL_MS.alertBoard, () => buildAlertBoard(trail));
-  return { alerts: alertsFromRows(view.rows), alert_fast: true, source: "alertBoard_build" };
+  return alertsPayload(view.rows, "alertBoard_build", trail);
 }
 
 async function chart(id, timeframe, trail = true, style = "liquidity") {
@@ -1566,6 +1659,9 @@ function plan(bars) {
     ));
     if (!confirm) continue;
     if (!heatAllows(pools, swept)) continue;
+    // Live board must not stick on an old finished reclaim (e.g. BTC weeks ago).
+    // collectTrades still catches each confirm when the causal slice ends on that bar.
+    if (closed.length - 1 - confirm.index > 1) continue;
     setup = { ...swept, index: confirm.index, time: confirm.time, signalIndex: index };
   }
   if (!setup) {
@@ -2113,28 +2209,42 @@ function priceSignal(bar, prev, atr) {
   const prior = Math.abs(prev.close - prev.open);
   const strength = body / range;
   const loc = closeLocation(bar);
+  const lower = Math.min(bar.open, bar.close) - bar.low;
+  const upper = bar.high - Math.max(bar.open, bar.close);
+  // Engulf after opposite candle — needs real expansion, not a tiny inside bar.
   const bullEngulf = bar.close > bar.open && prev.close < prev.open && bar.close >= prev.open && bar.open <= prev.close
-    && body >= prior * 1.6 && range >= atr * 0.9 && strength >= 0.7 && loc >= 0.72
-    && bar.low <= prev.low + atr * 0.05;
+    && body >= prior * 1.35 && range >= atr * 0.8 && strength >= 0.58 && loc >= 0.65;
   const bearEngulf = bar.close < bar.open && prev.close > prev.open && bar.close <= prev.open && bar.open >= prev.close
-    && body >= prior * 1.6 && range >= atr * 0.9 && strength >= 0.7 && loc <= 0.28
-    && bar.high >= prev.high - atr * 0.05;
-  if (bullEngulf) return { direction: "bullish", pool: bar.close, extreme: bar.low, close: bar.close };
-  if (bearEngulf) return { direction: "bearish", pool: bar.close, extreme: bar.high, close: bar.close };
+    && body >= prior * 1.35 && range >= atr * 0.8 && strength >= 0.58 && loc <= 0.35;
+  // Rejection wick at extremes — sharper wick + decisive close; engulfs still preferred when both fire.
+  const bullReject = !bullEngulf && lower >= range * 0.58 && loc >= 0.66 && strength >= 0.34 && range >= atr * 0.85
+    && bar.close > bar.open && bar.close >= prev.close && (prev.close < prev.open || lower >= prior * 1.1);
+  const bearReject = !bearEngulf && upper >= range * 0.58 && loc <= 0.34 && strength >= 0.34 && range >= atr * 0.85
+    && bar.close < bar.open && bar.close <= prev.close && (prev.close > prev.open || upper >= prior * 1.1);
+  if (bullEngulf || bullReject) {
+    return { direction: "bullish", pool: bar.close, extreme: bar.low, close: bar.close, kind: bullEngulf ? "engulf" : "reject" };
+  }
+  if (bearEngulf || bearReject) {
+    return { direction: "bearish", pool: bar.close, extreme: bar.high, close: bar.close, kind: bearEngulf ? "engulf" : "reject" };
+  }
   return null;
 }
 
 function turnedAgainst(found, closed, index) {
-  // Require a short push against the engulf direction (not a one-bar blip).
-  const earlier = closed[Math.max(0, index - 3)].close;
-  const mid = closed[Math.max(0, index - 2)].close;
-  const prior = closed[index - 1].close;
-  if (found.direction === "bullish") return prior < earlier && prior <= mid;
-  return prior > earlier && prior >= mid;
+  // Short push against the signal direction (not a one-bar blip).
+  const earlier = closed[Math.max(0, index - 3)];
+  const mid = closed[Math.max(0, index - 2)];
+  const prior = closed[index - 1];
+  if (found.direction === "bullish") {
+    return prior.close <= earlier.close && prior.close <= mid.close
+      && Math.min(prior.low, mid.low) <= earlier.low;
+  }
+  return prior.close >= earlier.close && prior.close >= mid.close
+    && Math.max(prior.high, mid.high) >= earlier.high;
 }
 
 function pricePlan(bars) {
-  const empty = base("NO_TRADE", null, "No engulfing candle after a short push.");
+  const empty = base("NO_TRADE", null, "No rejection or engulf after a short push.");
   if (bars.length < 20) return { ...empty, order_valid: false, manage_stage: "none" };
   const closed = bars.slice(0, -1);
   const last = closed[closed.length - 1];
@@ -2142,35 +2252,48 @@ function pricePlan(bars) {
   const pools = swings(closed, atr);
   let setup = null;
   const closes = closed.map((item) => item.close);
-  for (let index = Math.max(5, closed.length - 8); index < closed.length - 1; index += 1) {
+  for (let index = Math.max(8, closed.length - 10); index < closed.length - 1; index += 1) {
     const found = priceSignal(closed[index], closed[index - 1], atr);
     if (!found || !turnedAgainst(found, closed, index)) continue;
     const e20 = emaAt(closes, 20, index);
     const e20Prev = emaAt(closes, 20, Math.max(0, index - 3));
-    const e50 = emaAt(closes, 50, index);
-    if (found.direction === "bullish" && (e20 == null || e20Prev == null || e50 == null || found.close < e20 || e20 <= e20Prev || found.close < e50)) continue;
-    if (found.direction === "bearish" && (e20 == null || e20Prev == null || e50 == null || found.close > e20 || e20 >= e20Prev || found.close > e50)) continue;
-    const confirm = nextBarHold(closed, index, (next) => (
+    if (found.direction === "bullish" && (e20 == null || e20Prev == null || found.close < e20 || e20 < e20Prev)) continue;
+    if (found.direction === "bearish" && (e20 == null || e20Prev == null || found.close > e20 || e20 > e20Prev)) continue;
+    // Structure confluence: swing shelf and/or EMA20 touch on the signal bar.
+    const bar = closed[index];
+    const nearEma = e20 != null && (
       found.direction === "bullish"
-        ? next.close >= found.pool && closeLocation(next) >= 0.55
-        : next.close <= found.pool && closeLocation(next) <= 0.45
-    ));
-    if (!confirm) continue;
-    // Prefer engulfs near a recent swing level (liquidity confluence).
+        ? bar.low <= e20 + atr * 0.22
+        : bar.high >= e20 - atr * 0.22
+    );
     const nearSwing = pools.some((pool) => {
       if (found.direction === "bullish" && pool.side !== "SSL") return false;
       if (found.direction === "bearish" && pool.side !== "BSL") return false;
       if (index - pool.index > 24) return false;
-      return Math.abs(pool.price - found.extreme) <= atr * 0.35;
+      return Math.abs(pool.price - found.extreme) <= atr * 0.4;
     });
-    if (!nearSwing) continue;
+    // Rejects need dual confluence; engulfs can clear with one strong touch.
+    if (found.kind === "reject") {
+      if (!nearEma || !nearSwing) continue;
+    } else if (!nearEma && !nearSwing) {
+      continue;
+    }
+    const confirm = nextBarHold(closed, index, (next) => (
+      found.direction === "bullish"
+        ? next.close >= found.pool && next.low >= found.extreme - atr * 0.08 && closeLocation(next) >= 0.45
+        : next.close <= found.pool && next.high <= found.extreme + atr * 0.08 && closeLocation(next) <= 0.55
+    ));
+    if (!confirm) continue;
+    if (closed.length - 1 - confirm.index > 1) continue;
     setup = { ...found, index: confirm.index, time: confirm.time, reclaimed: true, projected: false };
   }
   if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, order_valid: false, manage_stage: "none", ...times(last.time) };
   const recent = closed.length - 1 - setup.index <= 1;
+  const kind = setup.kind === "reject" ? "rejection wick" : "engulfing candle";
   return packSetup(setup, pools, atr, closed, last, recent, recent
-    ? "Price action is ready. An engulfing candle turned the last push near a swing level and the next bar held. Entry is that candle's close, and the stop sits beyond the candle. You place the order. Nothing is sent."
-    : "The price-action candle is no longer fresh, so this is not a ready order.");
+    ? `Price action is ready. A ${kind} turned the last push with EMA/swing confluence and the next bar held. Entry is that candle's close, and the stop sits beyond the candle. You place the order. Nothing is sent.`
+    : "The price-action candle is no longer fresh, so this is not a ready order.",
+  { minRr: 1.45, targetMults: [1.45, 2.35, 3.2] });
 }
 
 function wideSwings(bars, atr) {
@@ -2234,20 +2357,30 @@ function swingPlan(bars) {
     : "The swing pullback is no longer fresh, so this is not a ready order.");
 }
 
-function packSetup(setup, pools, atr, closed, last, recent, text) {
+function packSetup(setup, pools, atr, closed, last, recent, text, opts = {}) {
   const entry = setup.pool;
   const placed = structureStop(setup, pools, atr);
   const risk = placed.risk;
   const riskPct = entry ? (risk / entry) * 100 : 0;
+  const minRr = opts.minRr ?? 1.35;
+  const targetMults = opts.targetMults || [1.35, 2.2, 3.0];
   let targets = opposing(pools, setup.direction, entry, risk);
   if (!targets[0] && placed.logical) {
     const sign = setup.direction === "bullish" ? 1 : -1;
-    targets = [1.35, 2.2, 3.0].map((mult) => entry + sign * risk * mult);
+    targets = targetMults.map((mult) => entry + sign * risk * mult);
+  }
+  // Prefer structure targets that still clear the desk RR floor.
+  if (targets[0] != null && risk > 0) {
+    const rr = Math.abs(targets[0] - entry) / risk;
+    if (rr < minRr && placed.logical) {
+      const sign = setup.direction === "bullish" ? 1 : -1;
+      targets = targetMults.map((mult) => entry + sign * risk * mult);
+    }
   }
   const side = setup.direction === "bullish" ? "BUY" : "SELL";
   const rr1 = !targets[0] || risk === 0 ? null : Math.abs(targets[0] - entry) / risk;
   const riskOk = riskPct > 0 && riskPct <= 1.4;
-  const ready = recent && placed.logical && riskOk && targets[0] != null && (rr1 == null || rr1 >= 1.35);
+  const ready = recent && placed.logical && riskOk && targets[0] != null && (rr1 == null || rr1 >= minRr);
   const action = ready ? side : targets[0] != null ? "WAITING_FOR_CONFIRMATION" : "NO_TRADE";
   const message = ready
     ? `${action} ${text} Risk is ${riskPct.toFixed(2)}%.`
@@ -2468,9 +2601,10 @@ function recentWinRate(moves, n = 8) {
 }
 
 function trackWindow(bars, style) {
-  // Score ready gates on the recent regime so win rates stay honest and style=all stays responsive.
+  // Wider than one week so active symbols (BTC, gold, majors) can clear sample gates,
+  // while still staying in the recent regime for honest ready tickets.
   if (!Array.isArray(bars) || !bars.length) return [];
-  const limit = isPosition(style) ? 420 : 960;
+  const limit = isPosition(style) ? 520 : 1920;
   return bars.length > limit ? bars.slice(-limit) : bars;
 }
 

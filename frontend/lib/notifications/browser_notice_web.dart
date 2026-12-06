@@ -1,6 +1,10 @@
+import 'dart:convert';
 import 'dart:js_interop';
 
 import 'package:web/web.dart';
+
+@JS('JSON.stringify')
+external JSString _jsonStringify(JSAny? value);
 
 @JS()
 extension type LiquidityAlerts._(JSObject _) implements JSObject {
@@ -12,6 +16,7 @@ extension type LiquidityAlerts._(JSObject _) implements JSObject {
   external void sound(JSString name);
   external void notify(JSString title, JSString body, JSString tag);
   external void setDismissHandler(JSFunction? fn);
+  external JSAny? get _watchStatus;
 }
 
 @JS('liquidityAlerts')
@@ -62,4 +67,16 @@ void listenAlertDismissals(void Function(String id) handler) {
   liquidityAlerts?.setDismissHandler(((JSString id) {
     handler(id.toDart);
   }).toJS);
+}
+
+Map<String, dynamic>? workerWatchStatus() {
+  final bridge = liquidityAlerts;
+  if (bridge == null) return null;
+  final raw = bridge._watchStatus;
+  if (raw == null) return null;
+  try {
+    final decoded = jsonDecode(_jsonStringify(raw).toDart);
+    if (decoded is Map) return Map<String, dynamic>.from(decoded);
+  } catch (_) {}
+  return null;
 }

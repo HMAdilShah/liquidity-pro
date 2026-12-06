@@ -15,3 +15,5 @@ void playReadySound([String name = 'siren']) {}
 void showSignalNotice(String title, String body, [String tag = 'liquiditypro-ready']) {}
 
 void listenAlertDismissals(void Function(String id) handler) {}
+
+Map<String, dynamic>? workerWatchStatus() => null;

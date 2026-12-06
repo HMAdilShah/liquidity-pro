@@ -49,6 +49,7 @@ class _HomePageState extends State<HomePage> {
   String? _error;
   String? _backtestError;
   String _alertPermission = 'default';
+  Map<String, dynamic>? _alertStatus;
   bool _loading = true;
   bool _testing = false;
   bool _trail = true;
@@ -303,6 +304,7 @@ class _HomePageState extends State<HomePage> {
         _loading = false;
         _alertPermission = alertPermission();
       });
+      unawaited(_refreshAlertStatus());
     } on ApiException catch (error) {
       if (!mounted || gen != _loadGen) return;
       setState(() {
@@ -381,6 +383,33 @@ class _HomePageState extends State<HomePage> {
     final permission = await enableBackgroundAlerts();
     if (!mounted) return;
     setState(() => _alertPermission = permission);
+    unawaited(_refreshAlertStatus());
+  }
+
+  Future<void> _refreshAlertStatus() async {
+    try {
+      final status = await widget.api.getJson('/api/alerts?trail=${_trail ? 1 : 0}', timeout: const Duration(seconds: 20));
+      if (!mounted) return;
+      setState(() => _alertStatus = status);
+    } on ApiException {
+      // Keep prior watch note.
+    }
+  }
+
+  String _alertWatchNote() {
+    final worker = workerWatchStatus();
+    final status = _alertStatus ?? worker;
+    if (status == null) {
+      return 'Watch status updates when Home refreshes. Tap Allow alerts if notifications are still blocked.';
+    }
+    final ready = (status['ready_count'] as num?)?.toInt() ?? ((status['alerts'] as List?)?.length ?? 0);
+    final live = (status['live_quotes'] as num?)?.toInt() ?? (status['majors_warm'] as num?)?.toInt();
+    final note = status['note']?.toString();
+    final liveText = live == null ? '' : ' · $live live quotes';
+    if (note != null && note.isNotEmpty) return '$note$liveText';
+    return ready > 0
+        ? 'Background watch sees $ready ready ticket${ready == 1 ? '' : 's'}$liveText.'
+        : 'Background watch is running$liveText. No ready ticket clears the gates right now.';
   }
 
   String _tradeId(Map<String, dynamic> row) =>
@@ -1745,12 +1774,17 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 6),
               Text(
                 _alertPermission == 'granted'
-                    ? 'Ready trades use a long siren, refresh about every 8 seconds, and stick until you tap them.'
+                    ? 'Background watch is on. Ready trades use a long siren and a sticky desktop notification, and keep nagging until you tap them.'
                     : 'Allow alerts once. Ready trades then use a long siren and a sticky desktop notification.',
               ),
               const SizedBox(height: 6),
+              Text(
+                _alertWatchNote(),
+                style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+              ),
+              const SizedBox(height: 6),
               const Text(
-                'To avoid missing trades: Install on Mac, turn on Always-on watch, keep LiquidityPro open, and stop the laptop from sleeping. If the app is fully quit, the browser cannot wake itself every few seconds. WhatsApp can cover that gap but needs a paid Business API.',
+                'Big moves alone are not enough — a desk still needs its pattern, next-bar hold, live quote, and accuracy gates. Keep LiquidityPro open (or installed) with Always-on watch, or the browser cannot check every few seconds after you quit.',
                 style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
               ),
               const SizedBox(height: 10),
