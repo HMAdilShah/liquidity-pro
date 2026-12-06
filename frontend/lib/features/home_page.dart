@@ -462,7 +462,7 @@ class _HomePageState extends State<HomePage> {
   bool _sessionAllows(Map<String, dynamic> row) {
     if (!_isWeekendPkt) return true;
     if (!widget.weekendSession) return false;
-    const weekendSymbols = {'XAUUSD247', 'BTCUSD', 'ETHUSD'};
+    const weekendSymbols = {'XAUUSD247', 'BTCUSD', 'ETHUSD', 'SOLUSD'};
     return weekendSymbols.contains(row['instrument_id']?.toString());
   }
 
@@ -939,12 +939,12 @@ class _HomePageState extends State<HomePage> {
     final scope = _isHome
         ? (_isWeekendPkt
             ? widget.weekendSession
-                ? 'Home · weekend session: XAUUSD247, BTCUSD, and ETHUSD across every enabled desk.'
-                : 'Home · weekend session is off. Turn it on in Settings to watch XAUUSD247, BTCUSD, and ETHUSD.'
+                ? 'Home · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD across every enabled desk.'
+                : 'Home · weekend session is off. Turn it on in Settings to watch XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
             : 'Home · every enabled desk across the watched Exness-listed symbols.')
         : (_isWeekendPkt
             ? widget.weekendSession
-                ? 'This desk only · weekend session: XAUUSD247, BTCUSD, and ETHUSD.'
+                ? 'This desk only · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
                 : 'This desk only · weekend session is off.'
             : 'This desk only · open Home to see every enabled strategy together.');
     return Column(
@@ -1298,7 +1298,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _pairGrid(List<Map<String, dynamic>> rows, bool wide) {
-    const pin = ['XAUUSD', 'XAUUSD247', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USOIL', 'US30', 'USTEC', 'US500'];
+    const pin = ['XAUUSD', 'XAUUSD247', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USOIL', 'US30', 'USTEC', 'US500', 'XPDUSD', 'COPPER'];
     rows = [...rows]..sort((a, b) {
       int place(Map<String, dynamic> row) {
         final index = pin.indexOf(row['instrument_id']?.toString() ?? '');

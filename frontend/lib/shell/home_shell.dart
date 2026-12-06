@@ -297,7 +297,7 @@ class _HomeShellState extends State<HomeShell> {
       dense: true,
       contentPadding: EdgeInsets.zero,
       title: Text(compact ? 'Weekend' : 'Weekend session'),
-      subtitle: compact ? null : const Text('Sat–Sun PKT: XAUUSD247, BTCUSD, ETHUSD only'),
+      subtitle: compact ? null : const Text('Sat–Sun PKT: XAUUSD247, BTC, ETH, SOL only'),
       value: _weekendSession,
       onChanged: _setWeekendSession,
     );
