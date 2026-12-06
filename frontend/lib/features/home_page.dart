@@ -1312,6 +1312,11 @@ class _HomePageState extends State<HomePage> {
                         ),
                         const SizedBox(height: 6),
                         Text(
+                          pretty(row['price'] ?? row['entry']),
+                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, letterSpacing: -0.4),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
                           '${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}${rr is num ? ' · RR ${rr.toStringAsFixed(2)}' : ''}${quote.isEmpty ? '' : ' · $quote'}',
                           style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12),
                         ),
@@ -1549,12 +1554,21 @@ class _HomePageState extends State<HomePage> {
           if (action == 'WAITING_FOR_CONFIRMATION') return 1;
           return 2;
         }
+        int quoteRank(Map<String, dynamic> row) {
+          final status = (row['quote_status'] ?? row['data_status'])?.toString();
+          if (status == 'live') return 0;
+          if (status == 'delayed') return 1;
+          if (status == 'stale') return 2;
+          return 3;
+        }
         int place(Map<String, dynamic> row) {
           final index = pin.indexOf(row['instrument_id']?.toString() ?? '');
           return index < 0 ? pin.length : index;
         }
         final byReady = readyRank(a).compareTo(readyRank(b));
         if (byReady != 0) return byReady;
+        final byQuote = quoteRank(a).compareTo(quoteRank(b));
+        if (byQuote != 0) return byQuote;
         final byPin = place(a).compareTo(place(b));
         if (byPin != 0) return byPin;
         return (a['instrument_id']?.toString() ?? '').compareTo(b['instrument_id']?.toString() ?? '');
