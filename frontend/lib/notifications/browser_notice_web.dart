@@ -14,6 +14,7 @@ extension type LiquidityAlerts._(JSObject _) implements JSObject {
   external void configure(JSString enabled, JSBoolean weekendSession, [JSString? sound]);
   external void dismiss(JSString ids);
   external void sound(JSString name);
+  external void stopSound();
   external void notify(JSString title, JSString body, JSString tag);
   external void setDismissHandler(JSFunction? fn);
   external JSAny? get _watchStatus;
@@ -56,6 +57,10 @@ void syncAlertDismissals(Set<String> ids) {
 
 void playReadySound([String name = 'siren']) {
   liquidityAlerts?.sound(name.toJS);
+}
+
+void stopReadySound() {
+  liquidityAlerts?.stopSound();
 }
 
 void showSignalNotice(String title, String body, [String tag = 'liquiditypro-ready']) {

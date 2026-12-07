@@ -55,6 +55,8 @@ class _HomePageState extends State<HomePage> {
   bool _trail = true;
   bool _heardReady = false;
   final Set<String> _heard = {};
+  /// Tickets the user already clicked — siren stays off while they stay on the board.
+  final Set<String> _ackedSounds = {};
   final Map<String, DateTime> _lastNag = {};
   static const Duration _nagEvery = Duration(seconds: 12);
   Map<String, String> _todoStatus = {};
@@ -415,6 +417,33 @@ class _HomePageState extends State<HomePage> {
   String _tradeId(Map<String, dynamic> row) =>
       '${row['style'] ?? widget.style}:${row['instrument_id']}:${row['action'] ?? ''}:${row['setup_time'] ?? row['candle_time'] ?? row['entry']}';
 
+  bool _soundAcked(String id, String nagKey, {required bool trail}) {
+    // Trailing uses its own ack key so Placed does not mute a later SL revise alert.
+    if (trail) return _ackedSounds.contains(nagKey) || _ackedSounds.contains('$id:trail:${nagKey.split(':').last}');
+    return _ackedSounds.contains(id) || _ackedSounds.contains(nagKey);
+  }
+
+  void _ackSignalSound(Map<String, dynamic> row) {
+    final id = _tradeId(row);
+    final stage = row['manage_stage']?.toString();
+    final trail = _needsUpdate(row);
+    final nagKey = trail ? '$id:$stage' : id;
+    if (trail) {
+      _ackedSounds.add(nagKey);
+      if (stage != null && stage.isNotEmpty) _ackedSounds.add('$id:trail:$stage');
+    } else {
+      _ackedSounds.add(id);
+      _ackedSounds.add(nagKey);
+    }
+    // Far-future stamp so Flutter poll does not re-arm this ticket.
+    _lastNag[nagKey] = DateTime.now().toUtc().add(const Duration(days: 365));
+    if (!trail) _lastNag[id] = DateTime.now().toUtc().add(const Duration(days: 365));
+    _heard.add(id);
+    stopReadySound();
+    _syncDismissalsToWorker();
+    pingAlertWorker();
+  }
+
   void _noticeReady(List<Map<String, dynamic>> rows) {
     // Open-tab siren is owned here so ready tickets always make noise even if
     // the service worker path is quiet. SW still owns sticky OS notifications.
@@ -427,6 +456,7 @@ class _HomePageState extends State<HomePage> {
       final id = _tradeId(row);
       final trail = _needsUpdate(row);
       final nagKey = trail ? '$id:${row['manage_stage']}' : id;
+      if (_soundAcked(id, nagKey, trail: trail)) continue;
       final last = _lastNag[nagKey];
       final due = last == null || now.difference(last) >= _nagEvery;
       if (!due) continue;
@@ -440,13 +470,24 @@ class _HomePageState extends State<HomePage> {
       for (final row in rows.where(_showInList))
         _needsUpdate(row) ? '${_tradeId(row)}:${row['manage_stage']}' : _tradeId(row),
     };
-    _lastNag.removeWhere((id, _) => !live.contains(id));
+    _lastNag.removeWhere((id, _) => !live.contains(id) && !_ackedSounds.contains(id));
+    _ackedSounds.removeWhere((id) {
+      final base = id.split(':trail:').first.split(':aim_').first;
+      // Keep ack while any matching live nag key / trade id remains.
+      if (live.contains(id)) return false;
+      if (live.contains(base)) return false;
+      return !live.any((key) => key.startsWith('$base:') || key == base);
+    });
     if (_heardReady && play) {
       playReadySound(widget.alertSound);
+      final echoIds = {
+        if (firstDue != null) _tradeId(firstDue),
+        if (firstDue != null && firstIsTrail) '${_tradeId(firstDue)}:${firstDue['manage_stage']}',
+      };
       Future<void>.delayed(const Duration(seconds: 12), () {
         if (!mounted) return;
-        // Keep nagging while the ticket is still open on the board.
         if (_readyRows().isEmpty && _trailingRows().isEmpty) return;
+        if (echoIds.any(_ackedSounds.contains)) return;
         playReadySound(widget.alertSound);
       });
       if (firstDue != null) {
@@ -545,8 +586,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _silenceTrade(String id) {
-    _lastNag.remove(id);
+    _ackedSounds.add(id);
+    _lastNag[id] = DateTime.now().toUtc().add(const Duration(days: 365));
     _heard.add(id);
+    stopReadySound();
     _syncDismissalsToWorker();
   }
 
@@ -558,9 +601,18 @@ class _HomePageState extends State<HomePage> {
       };
       final dismissed = <String>{
         ..._clearedIds,
+        ..._ackedSounds,
         for (final entry in _todoStatus.entries)
           if (entry.value != 'open' && !trailingIds.contains(entry.key)) entry.key,
       };
+      // Trailing tickets that still need revise must keep SW alerts until clicked.
+      dismissed.removeWhere(trailingIds.contains);
+      for (final id in trailingIds) {
+        if (_ackedSounds.contains(id)) dismissed.add(id);
+        for (final key in _ackedSounds) {
+          if (key.startsWith('$id:')) dismissed.add(key);
+        }
+      }
       syncAlertDismissals(dismissed);
     });
   }
@@ -916,7 +968,7 @@ class _HomePageState extends State<HomePage> {
   Future<void> _setTodo(String id, String status) async {
     setState(() {
       _todoStatus[id] = status;
-      if (status != 'open') _silenceTrade(id);
+      _silenceTrade(id);
     });
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
@@ -929,6 +981,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _openTrade(Map<String, dynamic> row) {
+    _ackSignalSound(row);
     final id = row['instrument_id']?.toString();
     final style = row['style']?.toString();
     _openSymbol = id;
@@ -949,6 +1002,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _copyTicket(Map<String, dynamic> row) async {
+    _ackSignalSound(row);
     final action = row['action']?.toString();
     final entry = row['entry'];
     String line(String name, Object? price) {
@@ -972,7 +1026,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _copyLevel(String name, Object? price) async {
+  Future<void> _copyLevel(String name, Object? price, {Map<String, dynamic>? row}) async {
+    if (row != null) _ackSignalSound(row);
     final text = _copyPrice(price);
     if (text.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text));
@@ -982,7 +1037,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Future<void> _copySymbol(Object? symbol) async {
+  Future<void> _copySymbol(Object? symbol, {Map<String, dynamic>? row}) async {
+    if (row != null) _ackSignalSound(row);
     final text = symbol?.toString().trim() ?? '';
     if (text.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text));
@@ -1640,7 +1696,7 @@ class _HomePageState extends State<HomePage> {
         ),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () => _copySymbol(symbol),
+          onTap: () => _copySymbol(symbol, row: row),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -1648,7 +1704,7 @@ class _HomePageState extends State<HomePage> {
                 color: actionColor,
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                 child: InkWell(
-                  onTap: () => _copySymbol(symbol),
+                  onTap: () => _copySymbol(symbol, row: row),
                   borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
@@ -1706,11 +1762,11 @@ class _HomePageState extends State<HomePage> {
                       spacing: 4,
                       runSpacing: 4,
                       children: [
-                        _levelChip('Entry', row['entry'], const Color(0xFFD4A853), compact: true),
-                        _levelChip('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: action, compact: true),
-                        _levelChip('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: action, compact: true),
-                        _levelChip('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: action, compact: true),
-                        _levelChip('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: action, compact: true),
+                        _levelChip('Entry', row['entry'], const Color(0xFFD4A853), row: row, compact: true),
+                        _levelChip('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: action, row: row, compact: true),
+                        _levelChip('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: action, row: row, compact: true),
+                        _levelChip('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: action, row: row, compact: true),
+                        _levelChip('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: action, row: row, compact: true),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -1804,7 +1860,10 @@ class _HomePageState extends State<HomePage> {
           border: Border.all(color: const Color(0xFFD4A853), width: 1.5),
           color: const Color(0xFF1A160C),
         ),
-        child: Column(
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _ackSignalSound(row),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Container(
@@ -1840,8 +1899,8 @@ class _HomePageState extends State<HomePage> {
                     style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11, height: 1.3),
                   ),
                   const SizedBox(height: 8),
-                  _copyButton('New SL', updateStop, const Color(0xFFFF5D73), entry: row['entry'], action: action),
-                  _copyButton('Next TP', updateAim, const Color(0xFF3DD68C), entry: row['entry'], action: action),
+                  _copyButton('New SL', updateStop, const Color(0xFFFF5D73), entry: row['entry'], action: action, row: row),
+                  _copyButton('Next TP', updateAim, const Color(0xFF3DD68C), entry: row['entry'], action: action, row: row),
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -1865,15 +1924,16 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
         ),
+        ),
       ),
     );
   }
 
-  Widget _levelChip(String name, Object? price, Color color, {Object? entry, String? action, bool compact = false}) {
+  Widget _levelChip(String name, Object? price, Color color, {Object? entry, String? action, Map<String, dynamic>? row, bool compact = false}) {
     final text = _copyPrice(price);
     final result = _resultLabel(price, entry, action);
     return InkWell(
-      onTap: text.isEmpty ? null : () => _copyLevel(name, price),
+      onTap: text.isEmpty ? null : () => _copyLevel(name, price, row: row),
       borderRadius: BorderRadius.circular(8),
       child: Container(
         constraints: BoxConstraints(minWidth: compact ? 72 : 96),
@@ -1903,7 +1963,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _copyButton(String name, Object? price, Color color, {Object? entry, String? action}) {
+  Widget _copyButton(String name, Object? price, Color color, {Object? entry, String? action, Map<String, dynamic>? row}) {
     final text = _copyPrice(price);
     final result = _resultLabel(price, entry, action);
     final resultColor = result.startsWith('Win') ? const Color(0xFF3DD68C) : const Color(0xFFFF5D73);
@@ -1912,7 +1972,7 @@ class _HomePageState extends State<HomePage> {
       child: SizedBox(
         width: double.infinity,
         child: OutlinedButton(
-          onPressed: text.isEmpty ? null : () => _copyLevel(name, price),
+          onPressed: text.isEmpty ? null : () => _copyLevel(name, price, row: row),
           style: OutlinedButton.styleFrom(
             alignment: Alignment.centerLeft,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
