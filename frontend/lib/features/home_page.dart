@@ -35,7 +35,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  static const Duration _readyWindow = Duration(minutes: 45);
+  static const Duration _readyWindow = Duration(minutes: 90);
   static const Duration _positionReadyWindow = Duration(days: 3);
 
   bool get _isHome => widget.style == 'home' || widget.style == 'all';
@@ -582,7 +582,23 @@ class _HomePageState extends State<HomePage> {
     return (row['style']?.toString() ?? '') == 'position' ? const Duration(days: 1) : const Duration(minutes: 15);
   }
 
+  bool _isManageUpdate(Map<String, dynamic> row) {
+    final stage = row['manage_stage']?.toString();
+    return stage == 'aim_be' || stage == 'aim_tp3';
+  }
+
   bool _orderStillValid(Map<String, dynamic> row) {
+    if (_isManageUpdate(row) && row['entry'] != null && row['stop'] != null) {
+      final raw = row['setup_time']?.toString();
+      final setupAt = raw == null || raw.isEmpty ? null : DateTime.tryParse(raw);
+      if (setupAt != null) {
+        final appearedAt = setupAt.toUtc().add(_candleCloseFor(row));
+        if (DateTime.now().toUtc().difference(appearedAt) > _readyWindowFor(row) + const Duration(hours: 2)) {
+          return false;
+        }
+      }
+      return true;
+    }
     final action = row['action']?.toString();
     if (action != 'BUY' && action != 'SELL') return false;
     if (row['entry'] == null || row['stop'] == null) return false;
@@ -1220,7 +1236,7 @@ class _HomePageState extends State<HomePage> {
           children: [
             StatusPill(label: _isHome ? '${widget.enabled.length} DESKS ON' : (widget.style).toUpperCase(), tone: 'live'),
             if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
-            const StatusPill(label: 'RR ≥ 1.35', tone: 'wait'),
+            const StatusPill(label: 'RR ≥ 1.10', tone: 'wait'),
           ],
         ),
         const SizedBox(height: 8),
