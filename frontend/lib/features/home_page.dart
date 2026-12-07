@@ -65,6 +65,7 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _history = const [];
   Timer? _refresh;
   Timer? _alertPing;
+  Timer? _clock;
   int _loadGen = 0;
   String _pairQuery = '';
   String? _lastChartKey;
@@ -85,6 +86,14 @@ class _HomePageState extends State<HomePage> {
     // Desk board every 8s; Home full-universe ~16s; alert worker every 4s.
     _refresh = Timer.periodic(const Duration(seconds: 5), (_) => _load());
     _alertPing = Timer.periodic(const Duration(seconds: 3), (_) => pingAlertWorker());
+    // Tick every second so Valid/Expired labels update and expired cards drop immediately.
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final dropped = _retireExpiredTickets(_orders);
+      if (dropped || _readyRows().isNotEmpty || _trailingRows().isNotEmpty) {
+        setState(() {});
+      }
+    });
   }
 
   @override
@@ -123,6 +132,7 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _refresh?.cancel();
     _alertPing?.cancel();
+    _clock?.cancel();
     _dismissSync?.cancel();
     super.dispose();
   }
@@ -236,6 +246,7 @@ class _HomePageState extends State<HomePage> {
       final rows = _rows(board);
       final sessionRows = rows.where(_sessionAllows).toList();
       _pruneClearedIds();
+      _retireExpiredTickets(tradeRows);
       // SW owns sirens while the tab is open; Flutter only tracks local nag state.
       _noticeReady(tradeRows);
       _dropExpired(tradeRows, fullUniverse: fullUniverse);
@@ -721,16 +732,24 @@ class _HomePageState extends State<HomePage> {
   Duration? _timeLeft(Map<String, dynamic> row) {
     final appearedAt = _appearedAt(row);
     if (appearedAt == null) return null;
-    final window = _isManageUpdate(row) ? _readyWindowFor(row) : _readyWindowFor(row);
-    final ends = appearedAt.add(window);
+    final ends = appearedAt.add(_readyWindowFor(row));
     final left = ends.difference(DateTime.now().toUtc());
     return left.isNegative ? Duration.zero : left;
   }
 
+  bool _isTimeExpired(Map<String, dynamic> row) {
+    // Trailing revise tickets are not bound to the ready countdown.
+    if (_needsUpdate(row)) return false;
+    final appearedAt = _appearedAt(row);
+    if (appearedAt == null) return false;
+    return !DateTime.now().toUtc().isBefore(appearedAt.add(_readyWindowFor(row)));
+  }
+
   String _timeLeftLabel(Map<String, dynamic> row) {
+    if (_needsUpdate(row)) return 'Revise now';
     final left = _timeLeft(row);
     if (left == null) return 'Timing unknown';
-    if (left == Duration.zero) return 'Expired — clearing';
+    if (left == Duration.zero || _isTimeExpired(row)) return 'Expired';
     final mins = left.inMinutes;
     final secs = left.inSeconds.remainder(60);
     if (mins >= 60) return 'Valid ${mins ~/ 60}h ${mins.remainder(60)}m';
@@ -739,20 +758,36 @@ class _HomePageState extends State<HomePage> {
   }
 
   bool _orderStillValid(Map<String, dynamic> row) {
-    final appearedAt = _appearedAt(row);
-    // Trailing updates stay valid for open trades even after the ready window.
-    if (_isManageUpdate(row) && row['entry'] != null && row['stop'] != null) {
-      return true;
-    }
     final action = row['action']?.toString();
     if (action != 'BUY' && action != 'SELL') return false;
     if (row['entry'] == null || row['stop'] == null) return false;
     if (row['fresh'] == false) return false;
     if (row['order_valid'] == false) return false;
-    if (appearedAt != null && DateTime.now().toUtc().difference(appearedAt) > _readyWindowFor(row)) {
-      return false;
-    }
+    // Progressed SL/TP manage stages are for trailing after Placed — not fresh ready tickets.
+    if (_isManageUpdate(row)) return false;
+    if (_isTimeExpired(row)) return false;
     return true;
+  }
+
+  /// Pin time-expired ready tickets so the same setup cannot flicker back into Ready.
+  bool _retireExpiredTickets(Iterable<Map<String, dynamic>> rows) {
+    var changed = false;
+    for (final row in rows) {
+      if (_needsUpdate(row)) continue;
+      final action = row['action']?.toString();
+      if (action != 'BUY' && action != 'SELL') continue;
+      if (!_isTimeExpired(row)) continue;
+      final id = _tradeId(row);
+      if (_clearedIds.add(id)) changed = true;
+      _lastNag.remove(id);
+      _ackedSounds.add(id);
+    }
+    if (changed) {
+      _prefsHold?.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+      stopReadySound();
+      _syncDismissalsToWorker();
+    }
+    return changed;
   }
 
   Future<void> _archiveSignals(List<Map<String, dynamic>> tradeRows, List<Map<String, dynamic>> readyRows) async {
@@ -845,12 +880,13 @@ class _HomePageState extends State<HomePage> {
     final id = _tradeId(row);
     final status = _todoStatus[id] ?? 'open';
     if (status == 'rejected') return false;
-    // Placed tickets reappear when trailing says move SL / next TP.
+    // Placed tickets reappear in the trailing panel when SL / TP must be revised.
     if (_needsUpdate(row)) {
       return row['entry'] != null && row['stop'] != null;
     }
     if (status != 'open') return false;
     if (_clearedIds.contains(id)) return false;
+    if (_isTimeExpired(row)) return false;
     return _orderStillValid(row);
   }
 
