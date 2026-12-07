@@ -445,9 +445,10 @@ class _HomePageState extends State<HomePage> {
       if (firstDue != null) {
         final action = firstDue['action']?.toString() ?? 'Plan';
         final symbol = firstDue['instrument_id']?.toString() ?? '';
+        final side = action == 'BUY' ? 'BUY SIGNAL' : action == 'SELL' ? 'SELL SIGNAL' : actionLabel(action);
         showSignalNotice(
-          'Ready $action $symbol',
-          'Entry ${firstDue['entry']}  SL ${firstDue['stop']}  TP1 ${firstDue['tp1']}  TP2 ${firstDue['tp2']}  TP3 ${firstDue['tp3']}',
+          '$side · $symbol',
+          '$side. Entry ${firstDue['entry']}  SL ${firstDue['stop']}  TP1 ${firstDue['tp1']}  TP2 ${firstDue['tp2']}  TP3 ${firstDue['tp3']}',
           _tradeId(firstDue),
         );
       }
@@ -915,8 +916,10 @@ class _HomePageState extends State<HomePage> {
       final result = _resultLabel(price, entry, action);
       return result.isEmpty ? '$name ${_copyPrice(price)}' : '$name ${_copyPrice(price)}  $result';
     }
+    final side = action == 'BUY' ? 'BUY SIGNAL' : action == 'SELL' ? 'SELL SIGNAL' : actionLabel(action);
     final lines = [
-      'Ready to place ${actionLabel(action)} ${row['instrument_id']}',
+      '$side ${row['instrument_id']}',
+      'Side $side',
       'Entry ${_copyPrice(entry)}',
       line('SL', row['stop']),
       line('TP1', row['tp1']),
@@ -926,7 +929,7 @@ class _HomePageState extends State<HomePage> {
     await Clipboard.setData(ClipboardData(text: lines.join('\n')));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(duration: Duration(milliseconds: 900), content: Text('Ticket copied')),
+      SnackBar(duration: const Duration(milliseconds: 900), content: Text('$side ${row['instrument_id']} copied')),
     );
   }
 
@@ -1535,6 +1538,7 @@ class _HomePageState extends State<HomePage> {
     final isBuy = action == 'BUY';
     final isSell = action == 'SELL';
     final actionColor = isBuy ? const Color(0xFF3DD68C) : isSell ? const Color(0xFFFF5D73) : const Color(0xFFE6B35A);
+    final sideLabel = isBuy ? 'BUY SIGNAL' : isSell ? 'SELL SIGNAL' : actionLabel(action);
     final rr = row['rr1'];
     final quote = row['quote_status']?.toString() ?? row['data_status']?.toString() ?? '';
     final symbol = row['instrument_id']?.toString() ?? '';
@@ -1543,68 +1547,83 @@ class _HomePageState extends State<HomePage> {
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: selected ? const Color(0xFFD4A853) : actionColor.withValues(alpha: 0.7), width: selected ? 2 : 1.5),
-          color: actionColor.withValues(alpha: 0.06),
+          border: Border.all(color: selected ? const Color(0xFFD4A853) : actionColor, width: selected ? 2.5 : 2),
+          color: actionColor.withValues(alpha: 0.1),
         ),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => _copySymbol(symbol),
-          child: Panel(
-          padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Material(
-                color: actionColor.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(10),
+                color: actionColor,
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
                 child: InkWell(
                   onTap: () => _copySymbol(symbol),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                    child: Row(
+                    padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: actionColor,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            actionLabel(action),
-                            style: const TextStyle(color: Color(0xFF061018), fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: 0.6),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                symbol,
-                                style: TextStyle(fontSize: 26, fontWeight: FontWeight.w900, letterSpacing: -0.4, color: actionColor),
-                              ),
-                              const Text(
-                                'Tap to copy pair name',
-                                style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11, fontWeight: FontWeight.w600),
-                              ),
-                            ],
+                        Text(
+                          sideLabel,
+                          style: const TextStyle(
+                            color: Color(0xFF061018),
+                            fontSize: 28,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.2,
+                            height: 1,
                           ),
                         ),
-                        Column(
+                        const SizedBox(height: 8),
+                        Row(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            Text(
-                              _rate(row['win_rate']),
-                              style: TextStyle(color: actionColor, fontSize: 22, fontWeight: FontWeight.w800),
-                            ),
-                            Text(
-                              _timeLeftLabel(row),
-                              style: TextStyle(
-                                color: (_timeLeft(row)?.inMinutes ?? 99) <= 5 ? const Color(0xFFFF5D73) : const Color(0xFF8B98A5),
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    symbol,
+                                    style: const TextStyle(
+                                      color: Color(0xFF061018),
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: -0.3,
+                                      height: 1.05,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Tap card to copy $symbol · ${actionLabel(action)}',
+                                    style: TextStyle(
+                                      color: const Color(0xFF061018).withValues(alpha: 0.72),
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
                               ),
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  _rate(row['win_rate']),
+                                  style: const TextStyle(color: Color(0xFF061018), fontSize: 22, fontWeight: FontWeight.w900),
+                                ),
+                                Text(
+                                  _timeLeftLabel(row),
+                                  style: TextStyle(
+                                    color: (_timeLeft(row)?.inMinutes ?? 99) <= 5
+                                        ? const Color(0xFF5A1020)
+                                        : const Color(0xFF061018).withValues(alpha: 0.75),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -1613,11 +1632,16 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              Panel(
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 children: [
+                  StatusPill(label: sideLabel, tone: actionTone(action)),
                   StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
                   if (needs) const StatusPill(label: 'UPDATE SL', tone: 'wait'),
                   Text(
@@ -1660,7 +1684,10 @@ class _HomePageState extends State<HomePage> {
                 ),
               ],
               const SizedBox(height: 10),
-              const Text('Tap a level to copy', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12, fontWeight: FontWeight.w600)),
+              Text(
+                '${actionLabel(action)} levels · tap to copy',
+                style: TextStyle(color: actionColor, fontSize: 13, fontWeight: FontWeight.w800),
+              ),
               const SizedBox(height: 6),
               Wrap(
                 spacing: 6,
@@ -1681,7 +1708,7 @@ class _HomePageState extends State<HomePage> {
                       child: FilledButton.icon(
                         onPressed: () => _copyTicket(row),
                         icon: const Icon(Icons.copy, size: 16),
-                        label: const Text('Copy ticket'),
+                        label: Text('Copy ${actionLabel(action)} ticket'),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1714,9 +1741,11 @@ class _HomePageState extends State<HomePage> {
                     TextButton(onPressed: () => _setTodo(id, 'open'), child: const Text('Clear')),
                   ],
                 ),
+                  ],
+                ),
+              ),
             ],
           ),
-        ),
         ),
       ),
     );

@@ -14,7 +14,7 @@ if [ ! -f "$site/index.html" ] || [ ! -f "$site/lib/observer.js" ]; then
   echo "site/ is incomplete. Run scripts/build_release.sh first." >&2
   exit 1
 fi
-if [ ! -f "$site/sw.v14.js" ] && [ ! -f "$site/sw.v11.js" ] && [ ! -f "$site/sw.v10.js" ]; then
+if [ ! -f "$site/sw.v15.js" ] && [ ! -f "$site/sw.v11.js" ] && [ ! -f "$site/sw.v10.js" ]; then
   echo "site/ is missing the Pages service worker. Run scripts/build_release.sh first." >&2
   exit 1
 fi
