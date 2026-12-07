@@ -35,7 +35,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  static const Duration _readyWindow = Duration(minutes: 40);
+  static const Duration _readyWindow = Duration(minutes: 75);
   static const Duration _positionReadyWindow = Duration(days: 3);
 
   bool get _isHome => widget.style == 'home' || widget.style == 'all';
