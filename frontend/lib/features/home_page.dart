@@ -769,10 +769,10 @@ class _HomePageState extends State<HomePage> {
     if (action != 'BUY' && action != 'SELL') return false;
     if (row['entry'] == null || row['stop'] == null) return false;
     if (row['fresh'] == false) return false;
-    if (row['order_valid'] == false) return false;
-    // Progressed SL/TP manage stages are for trailing after Placed — not fresh ready tickets.
-    if (_isManageUpdate(row)) return false;
     if (_isTimeExpired(row)) return false;
+    // Price may already be at break-even. That ticket still belongs in Ready until the window ends.
+    if (_isManageUpdate(row)) return true;
+    if (row['order_valid'] == false) return false;
     return true;
   }
 
