@@ -35,7 +35,7 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  static const Duration _readyWindow = Duration(minutes: 20);
+  static const Duration _readyWindow = Duration(minutes: 45);
   static const Duration _positionReadyWindow = Duration(days: 3);
 
   bool get _isHome => widget.style == 'home' || widget.style == 'all';
@@ -466,7 +466,7 @@ class _HomePageState extends State<HomePage> {
       return 'Quotes are still catching up ($unavailable of $total pairs unavailable). Ready tickets appear when a setup clears the accuracy gates.';
     }
     if (gated > 0) {
-      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates (sample, win-rate, recent form, RR ≥ 1.35, risk, live quote, profit factor, TP1 rate, freshness, or expectancy). Open a desk to see which pairs were held back.';
+      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates. Open Behind ready below to see which pairs are held and why.';
     }
     if (unavailable > 0) {
       return 'No fresh trade is ready. $unavailable pair${unavailable == 1 ? '' : 's'} still catching quotes; others have no setup that clears the gates.';
@@ -620,6 +620,11 @@ class _HomePageState extends State<HomePage> {
         'setup_time': row['setup_time'],
         'signal_label': row['signal_label'],
         'win_rate': row['win_rate'],
+        'trust_score': row['trust_score'],
+        'trust_label': row['trust_label'],
+        'trust_short': row['trust_short'],
+        'trust_tone': row['trust_tone'],
+        'trust_note': row['trust_note'],
         'plan': row['plan'],
         'saved_at': DateTime.now().toUtc().toIso8601String(),
       };
@@ -696,6 +701,43 @@ class _HomePageState extends State<HomePage> {
     await prefs.setString('list-cleared-at', now.toIso8601String());
     await prefs.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
     _syncDismissalsToWorker();
+  }
+
+  Future<void> _clearSignalHistory() async {
+    setState(() => _history = const []);
+    final prefs = _prefsHold ?? await SharedPreferences.getInstance();
+    _prefsHold = prefs;
+    await prefs.setString('signal-history', '[]');
+  }
+
+  bool _isHeldRow(Map<String, dynamic> row) {
+    if (!_deskEnabled(row)) return false;
+    if (!_isHome) {
+      final style = row['style']?.toString() ?? 'liquidity';
+      if (style != widget.style) return false;
+    }
+    if (!_sessionAllows(row)) return false;
+    if (_clearedIds.contains(_tradeId(row))) return false;
+    if ((_todoStatus[_tradeId(row)] ?? 'open') != 'open') return false;
+    if (_orderStillValid(row)) return false;
+    if (row['projected'] == true) return false;
+    if (row['entry'] == null || row['stop'] == null) return false;
+    if (row['gate'] != null) return true;
+    return row['action']?.toString() == 'WAITING_FOR_CONFIRMATION';
+  }
+
+  List<Map<String, dynamic>> _heldRows() {
+    final held = _orders.where(_isHeldRow).toList();
+    held.sort((a, b) {
+      final leftTrust = a['trust_score'] is num ? (a['trust_score'] as num).toDouble() : -1;
+      final rightTrust = b['trust_score'] is num ? (b['trust_score'] as num).toDouble() : -1;
+      final trustOrder = rightTrust.compareTo(leftTrust);
+      if (trustOrder != 0) return trustOrder;
+      final leftRate = a['win_rate'] is num ? (a['win_rate'] as num).toDouble() : -1;
+      final rightRate = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
+      return rightRate.compareTo(leftRate);
+    });
+    return held;
   }
 
   String _appearedLabel(Map<String, dynamic> row) {
@@ -1168,7 +1210,7 @@ class _HomePageState extends State<HomePage> {
         ),
         const SizedBox(height: 4),
         Text(
-          '$scope ${since == null ? '' : 'Cleared at $since. '}Sorted by win rate, then RR, then expectancy.',
+          '$scope ${since == null ? '' : 'Cleared at $since. '}Sorted by desk trust, then win rate.',
           style: const TextStyle(color: Color(0xFF8B98A5), height: 1.35),
         ),
         const SizedBox(height: 8),
@@ -1210,8 +1252,71 @@ class _HomePageState extends State<HomePage> {
           ),
         ...cards,
         const SizedBox(height: 10),
+        _heldPanel(),
+        const SizedBox(height: 10),
         _historyPanel(available),
       ],
+    );
+  }
+
+  Widget _heldPanel() {
+    final held = _heldRows();
+    if (held.isEmpty) return const SizedBox.shrink();
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      initiallyExpanded: _readyRows().isEmpty,
+      title: Text('Behind ready · ${held.length}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
+      subtitle: const Text(
+        'Setups with levels that are waiting on confirmation or held by accuracy gates — not placeable yet.',
+        style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+      ),
+      children: [
+        for (final row in held.take(24)) _heldCard(row),
+      ],
+    );
+  }
+
+  Widget _heldCard(Map<String, dynamic> row) {
+    final action = row['action']?.toString();
+    final gate = row['gate']?.toString();
+    final detail = row['gate_detail']?.toString();
+    final reason = gate != null
+        ? 'Held by $gate${detail == null || detail.isEmpty ? '' : ' · $detail'}'
+        : 'Waiting for a cleaner confirmation';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Panel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  '${row['instrument_id']}',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                StatusPill(label: actionLabel(action), tone: actionTone(action)),
+                if (row['trust_label'] != null || row['trust_score'] != null)
+                  StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
+                if (gate != null) StatusPill(label: 'GATE ${gate.toUpperCase()}', tone: 'wait'),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${row['style_label'] ?? 'Desk'} · ${_winLabel(row)} · $reason',
+              style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Entry ${_copyPrice(row['entry'])}   SL ${_copyPrice(row['stop'])}   TP1 ${_copyPrice(row['tp1'])}',
+              style: const TextStyle(fontSize: 13),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1230,6 +1335,13 @@ class _HomePageState extends State<HomePage> {
       title: Text('Signal history · ${past.length}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
       subtitle: const Text('Old tickets stay here after they leave Ready to place.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
       children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: past.isEmpty ? null : _clearSignalHistory,
+            child: const Text('Clear signal history'),
+          ),
+        ),
         if (past.isEmpty)
           const Panel(child: Text('No removed signals yet. Ready tickets are saved here when they expire, clear, or get placed.'))
         else
