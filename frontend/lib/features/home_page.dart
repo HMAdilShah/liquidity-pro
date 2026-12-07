@@ -16,7 +16,7 @@ class HomePage extends StatefulWidget {
     required this.api,
     this.style = 'home',
     this.onStyle,
-    this.enabled = const {'liquidity', 'price', 'swing', 'breakout', 'trendline', 'position'},
+    this.enabled = const {'liquidity', 'price', 'swing', 'breakout', 'trendline', 'sr', 'position'},
     this.weekendSession = true,
     this.chartVisible = true,
     this.alertSound = 'siren',
