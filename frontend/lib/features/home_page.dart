@@ -591,43 +591,59 @@ class _HomePageState extends State<HomePage> {
     if (historyRaw != null && historyRaw.isNotEmpty) {
       final decoded = jsonDecode(historyRaw);
       if (decoded is List) {
-        // Drop tickets for symbols removed from the Exness allowlist (e.g. TRXUSD).
-        const delisted = {
-          'TRXUSD',
-          'AVAXUSD',
-          'ES35',
-          'COPPER',
-          'DE40',
-          'AU200',
-          'EU50',
-          'USDNOK',
-          'USDSEK',
-          'USDPLN',
-          'USDMXN',
-          'USDZAR',
-          'USDTRY',
-          'USDHKD',
-          'USDSGD',
-          'USDCNH',
-          'EURSEK',
-          'EURNOK',
-          'EURPLN',
-          'EURTRY',
-          'ADAUSD',
-          'DOGEUSD',
-          'DOTUSD',
-          'LINKUSD',
-          'BNBUSD',
-        };
-        _history = decoded
+        final cleaned = decoded
             .whereType<Map>()
             .map((row) => row.cast<String, dynamic>())
-            .where((row) => !delisted.contains(row['instrument_id']?.toString()))
+            .where(_isWatchedExnessSymbol)
             .toList();
+        _history = cleaned;
+        // Persist the purge so delisted pairs (e.g. XRPUSD) do not come back.
+        if (cleaned.length != decoded.length) {
+          await prefs.setString('signal-history', jsonEncode(cleaned));
+        }
       }
     }
     _syncDismissalsToWorker();
     setState(() {});
+  }
+
+  /// Symbols still on this observer's Exness allowlist. History and desks only keep these.
+  bool _isWatchedExnessSymbol(Map<String, dynamic> row) {
+    final id = row['instrument_id']?.toString();
+    if (id == null || id.isEmpty) return false;
+    // Denylist for pairs removed from Market Watch / FEEDS (kept even if prefs are stale).
+    const delisted = {
+      'TRXUSD',
+      'AVAXUSD',
+      'ES35',
+      'COPPER',
+      'DE40',
+      'AU200',
+      'EU50',
+      'USDNOK',
+      'USDSEK',
+      'USDPLN',
+      'USDMXN',
+      'USDZAR',
+      'USDTRY',
+      'USDHKD',
+      'USDSGD',
+      'USDCNH',
+      'EURSEK',
+      'EURNOK',
+      'EURPLN',
+      'EURTRY',
+      'ADAUSD',
+      'DOGEUSD',
+      'DOTUSD',
+      'LINKUSD',
+      'BNBUSD',
+      'XRPUSD',
+      'LTCUSD',
+      'BCHUSD',
+    };
+    if (delisted.contains(id)) return false;
+    return true;
   }
 
   Duration _readyWindowFor(Map<String, dynamic> row) {
@@ -689,8 +705,12 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _archiveSignals(List<Map<String, dynamic>> tradeRows, List<Map<String, dynamic>> readyRows) async {
     final readyIds = {for (final row in readyRows) _tradeId(row)};
-    final byId = {for (final row in _history) _tradeId(row): Map<String, dynamic>.from(row)};
+    final byId = {
+      for (final row in _history)
+        if (_isWatchedExnessSymbol(row)) _tradeId(row): Map<String, dynamic>.from(row),
+    };
     for (final row in tradeRows) {
+      if (!_isWatchedExnessSymbol(row)) continue;
       final action = row['action']?.toString();
       if (action != 'BUY' && action != 'SELL') continue;
       if (row['entry'] == null || row['stop'] == null) continue;
@@ -1498,6 +1518,7 @@ class _HomePageState extends State<HomePage> {
   Widget _historyPanel(List<Map<String, dynamic>> readyRows) {
     final readyIds = {for (final row in readyRows) _tradeId(row)};
     final past = _history.where((row) {
+      if (!_isWatchedExnessSymbol(row)) return false;
       final id = row['id']?.toString() ?? _tradeId(row);
       if (readyIds.contains(id)) return false;
       if (!_deskEnabled(row)) return false;
@@ -1508,7 +1529,7 @@ class _HomePageState extends State<HomePage> {
       tilePadding: EdgeInsets.zero,
       initiallyExpanded: false,
       title: Text('Signal history · ${past.length}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
-      subtitle: const Text('Old tickets stay here after they leave Ready to place.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+      subtitle: const Text('Old Exness-listed tickets stay here after they leave Ready. Delisted pairs are removed.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
       children: [
         Align(
           alignment: Alignment.centerLeft,
