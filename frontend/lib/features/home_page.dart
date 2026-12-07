@@ -416,8 +416,10 @@ class _HomePageState extends State<HomePage> {
       '${row['style'] ?? widget.style}:${row['instrument_id']}:${row['action'] ?? ''}:${row['setup_time'] ?? row['candle_time'] ?? row['entry']}';
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
-    // Service worker owns OS notifications + siren. Flutter only tracks which
-    // tickets are in the ready window so dismiss sync stays accurate.
+    // Open-tab siren is owned here so ready tickets always make noise even if
+    // the service worker path is quiet. SW still owns sticky OS notifications.
+    var play = false;
+    Map<String, dynamic>? firstDue;
     final now = DateTime.now().toUtc();
     for (final row in rows) {
       if (!_showInList(row)) continue;
@@ -427,10 +429,31 @@ class _HomePageState extends State<HomePage> {
       if (!due) continue;
       _heard.add(id);
       _lastNag[id] = now;
+      play = true;
+      firstDue ??= row;
     }
     final live = {for (final row in rows.where(_showInList)) _tradeId(row)};
     _lastNag.removeWhere((id, _) => !live.contains(id));
-    if (_heardReady) _syncDismissalsToWorker();
+    if (_heardReady && play) {
+      playReadySound(widget.alertSound);
+      Future<void>.delayed(const Duration(seconds: 12), () {
+        if (!mounted) return;
+        // Keep nagging while the ticket is still open on the board.
+        if (_readyRows().isEmpty) return;
+        playReadySound(widget.alertSound);
+      });
+      if (firstDue != null) {
+        final action = firstDue['action']?.toString() ?? 'Plan';
+        final symbol = firstDue['instrument_id']?.toString() ?? '';
+        showSignalNotice(
+          'Ready $action $symbol',
+          'Entry ${firstDue['entry']}  SL ${firstDue['stop']}  TP1 ${firstDue['tp1']}  TP2 ${firstDue['tp2']}  TP3 ${firstDue['tp3']}',
+          _tradeId(firstDue),
+        );
+      }
+      _syncDismissalsToWorker();
+      pingAlertWorker();
+    }
     _heardReady = true;
   }
 
@@ -2025,8 +2048,8 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 6),
               Text(
                 _alertPermission == 'granted'
-                    ? 'Background watch is on. Ready trades use a long siren and a sticky desktop notification, and keep nagging until you tap them.'
-                    : 'Allow alerts once. Ready trades then use a long siren and a sticky desktop notification.',
+                    ? 'Background watch is on. Ready trades fire a long siren in this tab and a sticky desktop notice, and keep nagging until you place or reject them. Tap once anywhere if the browser muted audio.'
+                    : 'Allow alerts once, then tap the page so the browser unlocks sound. Ready trades fire a long siren and a sticky desktop notice.',
               ),
               const SizedBox(height: 6),
               Text(
