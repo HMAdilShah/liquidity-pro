@@ -179,17 +179,22 @@ class _HomePageState extends State<HomePage> {
                 ...liquidity!,
                 'quotes': earlyQuotes,
               };
+              // Liquidity returns first and only has one desk. Do not wipe the other
+              // ready tickets while the full board is still loading — that made the
+              // same signals vanish and then pop back together.
+              final keepRows = _orders.isNotEmpty ? _orders : _rows(liquidity);
               _board = {
+                ...?_board,
                 ...liquidity,
                 'style': 'home',
                 'style_label': 'Home',
                 'title': 'Home',
                 'instruction':
                     'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest desk trust first, then win rate. You place every order. Nothing is sent.',
-                'rows': _rows(liquidity),
+                'rows': keepRows,
                 'quotes': earlyQuotes,
               };
-              _orders = _rows(_board);
+              _orders = keepRows;
               _error = null;
               _loading = false;
             });
@@ -206,9 +211,12 @@ class _HomePageState extends State<HomePage> {
         }
         if (all != null) {
           final phase = all['scan_phase']?.toString();
-          final thin = phase == 'metals_quotes' || phase == 'metals';
-          final mergedRows = thin && liquidity != null
-              ? _mergeTradeRows(_rows(all), _rows(liquidity))
+          final thin = phase == 'metals_quotes' || phase == 'metals' || phase == 'pins';
+          final mergedRows = thin
+              ? _mergeTradeRows(_rows(all), [
+                  ..._orders,
+                  if (liquidity != null) ..._rows(liquidity),
+                ])
               : _rows(all);
           comparison = {
             ...all,
