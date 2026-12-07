@@ -420,19 +420,26 @@ class _HomePageState extends State<HomePage> {
     // the service worker path is quiet. SW still owns sticky OS notifications.
     var play = false;
     Map<String, dynamic>? firstDue;
+    var firstIsTrail = false;
     final now = DateTime.now().toUtc();
     for (final row in rows) {
       if (!_showInList(row)) continue;
       final id = _tradeId(row);
-      final last = _lastNag[id];
+      final trail = _needsUpdate(row);
+      final nagKey = trail ? '$id:${row['manage_stage']}' : id;
+      final last = _lastNag[nagKey];
       final due = last == null || now.difference(last) >= _nagEvery;
       if (!due) continue;
       _heard.add(id);
-      _lastNag[id] = now;
+      _lastNag[nagKey] = now;
       play = true;
       firstDue ??= row;
+      firstIsTrail = trail;
     }
-    final live = {for (final row in rows.where(_showInList)) _tradeId(row)};
+    final live = <String>{
+      for (final row in rows.where(_showInList))
+        _needsUpdate(row) ? '${_tradeId(row)}:${row['manage_stage']}' : _tradeId(row),
+    };
     _lastNag.removeWhere((id, _) => !live.contains(id));
     if (_heardReady && play) {
       playReadySound(widget.alertSound);
@@ -446,10 +453,14 @@ class _HomePageState extends State<HomePage> {
         final action = firstDue['action']?.toString() ?? 'Plan';
         final symbol = firstDue['instrument_id']?.toString() ?? '';
         final side = action == 'BUY' ? 'BUY SIGNAL' : action == 'SELL' ? 'SELL SIGNAL' : actionLabel(action);
+        final stage = firstDue['manage_stage']?.toString();
+        final trailTitle = stage == 'aim_tp3' ? 'UPDATE SL → TP1' : 'UPDATE SL → break even';
         showSignalNotice(
-          '$side · $symbol',
-          '$side. Entry ${firstDue['entry']}  SL ${firstDue['stop']}  TP1 ${firstDue['tp1']}  TP2 ${firstDue['tp2']}  TP3 ${firstDue['tp3']}',
-          _tradeId(firstDue),
+          firstIsTrail ? '$trailTitle · $side · $symbol' : '$side · $symbol',
+          firstIsTrail
+              ? '$side. $trailTitle. New SL ${firstDue['manage_stop'] ?? firstDue['stop']}  Next TP ${firstDue['manage_aim'] ?? firstDue['tp2']}'
+              : '$side. Entry ${firstDue['entry']}  SL ${firstDue['stop']}  TP1 ${firstDue['tp1']}  TP2 ${firstDue['tp2']}  TP3 ${firstDue['tp3']}',
+          firstIsTrail ? '${_tradeId(firstDue)}:trail:$stage' : _tradeId(firstDue),
         );
       }
       _syncDismissalsToWorker();
@@ -542,10 +553,13 @@ class _HomePageState extends State<HomePage> {
   void _syncDismissalsToWorker() {
     _dismissSync?.cancel();
     _dismissSync = Timer(const Duration(milliseconds: 250), () {
+      final trailingIds = <String>{
+        for (final row in _orders.where(_needsUpdate)) _tradeId(row),
+      };
       final dismissed = <String>{
         ..._clearedIds,
         for (final entry in _todoStatus.entries)
-          if (entry.value != 'open') entry.key,
+          if (entry.value != 'open' && !trailingIds.contains(entry.key)) entry.key,
       };
       syncAlertDismissals(dismissed);
     });
@@ -658,10 +672,8 @@ class _HomePageState extends State<HomePage> {
 
   bool _orderStillValid(Map<String, dynamic> row) {
     final appearedAt = _appearedAt(row);
+    // Trailing updates stay valid for open trades even after the ready window.
     if (_isManageUpdate(row) && row['entry'] != null && row['stop'] != null) {
-      if (appearedAt != null && DateTime.now().toUtc().difference(appearedAt) > _readyWindowFor(row)) {
-        return false;
-      }
       return true;
     }
     final action = row['action']?.toString();
@@ -758,8 +770,15 @@ class _HomePageState extends State<HomePage> {
       if (style != widget.style) return false;
     }
     if (!_sessionAllows(row)) return false;
-    if (_clearedIds.contains(_tradeId(row))) return false;
-    if ((_todoStatus[_tradeId(row)] ?? 'open') != 'open') return false;
+    final id = _tradeId(row);
+    final status = _todoStatus[id] ?? 'open';
+    if (status == 'rejected') return false;
+    // Placed tickets reappear when trailing says move SL / next TP.
+    if (_needsUpdate(row)) {
+      return row['entry'] != null && row['stop'] != null;
+    }
+    if (status != 'open') return false;
+    if (_clearedIds.contains(id)) return false;
     return _orderStillValid(row);
   }
 
@@ -1243,6 +1262,8 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _readyRowsFrom(Iterable<Map<String, dynamic>> rows) {
     final available = rows.where(_showInList).toList();
     available.sort((a, b) {
+      final trailOrder = (_needsUpdate(b) ? 1 : 0).compareTo(_needsUpdate(a) ? 1 : 0);
+      if (trailOrder != 0) return trailOrder;
       final leftTrust = a['trust_score'] is num ? (a['trust_score'] as num).toDouble() : -1;
       final rightTrust = b['trust_score'] is num ? (b['trust_score'] as num).toDouble() : -1;
       final trustOrder = rightTrust.compareTo(leftTrust);
@@ -1539,6 +1560,9 @@ class _HomePageState extends State<HomePage> {
     final isSell = action == 'SELL';
     final actionColor = isBuy ? const Color(0xFF3DD68C) : isSell ? const Color(0xFFFF5D73) : const Color(0xFFE6B35A);
     final sideLabel = isBuy ? 'BUY SIGNAL' : isSell ? 'SELL SIGNAL' : actionLabel(action);
+    final bannerLabel = needs
+        ? (stage == 'aim_tp3' ? '$sideLabel · TRAIL SL' : '$sideLabel · MOVE SL')
+        : sideLabel;
     final rr = row['rr1'];
     final quote = row['quote_status']?.toString() ?? row['data_status']?.toString() ?? '';
     final symbol = row['instrument_id']?.toString() ?? '';
@@ -1568,12 +1592,12 @@ class _HomePageState extends State<HomePage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          sideLabel,
+                          bannerLabel,
                           style: const TextStyle(
                             color: Color(0xFF061018),
-                            fontSize: 28,
+                            fontSize: 26,
                             fontWeight: FontWeight.w900,
-                            letterSpacing: 1.2,
+                            letterSpacing: 1.0,
                             height: 1,
                           ),
                         ),
@@ -1734,11 +1758,29 @@ class _HomePageState extends State<HomePage> {
                   ],
                 ),
               ],
-              if (status != 'open')
+              if (status != 'open' && !needs)
                 Row(
                   children: [
-                    Expanded(child: Text(status == 'tp2' ? 'Stop is at TP1. Aim at TP3.' : status == 'tp1' ? 'Stop is at entry. Aim at TP2.' : 'Order is placed. Stop stays until TP1.')),
+                    Expanded(child: Text(status == 'tp2' ? 'Stop is at TP1. Aim at TP3.' : status == 'be' || status == 'tp1' ? 'Stop is at entry. Aim at TP2.' : 'Order is placed. Stop stays until TP1.')),
                     TextButton(onPressed: () => _setTodo(id, 'open'), child: const Text('Clear')),
+                  ],
+                ),
+              if (needs)
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => _openTrade(row),
+                        child: const Text('Chart'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        stage == 'aim_tp3' ? 'Trailing: move SL to TP1, then aim TP3.' : 'Trailing: move SL to break even.',
+                        style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12),
+                      ),
+                    ),
                   ],
                 ),
                   ],
