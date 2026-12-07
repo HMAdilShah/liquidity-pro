@@ -446,7 +446,7 @@ class _HomePageState extends State<HomePage> {
       Future<void>.delayed(const Duration(seconds: 12), () {
         if (!mounted) return;
         // Keep nagging while the ticket is still open on the board.
-        if (_readyRows().isEmpty) return;
+        if (_readyRows().isEmpty && _trailingRows().isEmpty) return;
         playReadySound(widget.alertSound);
       });
       if (firstDue != null) {
@@ -1024,26 +1024,20 @@ class _HomePageState extends State<HomePage> {
         final chart = widget.chartVisible ? _chartPanel() : const SizedBox.shrink();
         final tools = _tools(shown);
         final pairs = _pairGrid(quoteRows.isNotEmpty ? quoteRows : rows, wide);
-        final ticketColumns = !wide ? 1 : !widget.chartVisible && constraints.maxWidth >= 1180 ? 3 : 2;
+        final ticketColumns = !wide ? 1 : constraints.maxWidth >= 1400 ? 2 : 1;
         final tickets = _ticketBoard(ticketColumns);
+        final trailing = _trailingPanel();
         final details = _details(shown, pairs, tools, follow);
         if (!wide) {
           return ListView(
             children: [
               tickets,
+              const SizedBox(height: 10),
+              trailing,
               if (widget.chartVisible) ...[
                 const SizedBox(height: 10),
                 chart,
               ],
-              details,
-            ],
-          );
-        }
-        if (!widget.chartVisible) {
-          return ListView(
-            children: [
-              tickets,
-              const SizedBox(height: 8),
               details,
             ],
           );
@@ -1063,12 +1057,16 @@ class _HomePageState extends State<HomePage> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 16),
+                  const SizedBox(width: 12),
                   Expanded(
                     flex: 2,
                     child: ListView(
                       children: [
-                        chart,
+                        trailing,
+                        if (widget.chartVisible) ...[
+                          const SizedBox(height: 10),
+                          chart,
+                        ],
                         details,
                       ],
                     ),
@@ -1256,7 +1254,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   List<Map<String, dynamic>> _readyRows() {
-    return _readyRowsFrom(_orders);
+    return _freshReadyRowsFrom(_orders);
   }
 
   bool _isMetalFocus(Map<String, dynamic> row) {
@@ -1265,39 +1263,46 @@ class _HomePageState extends State<HomePage> {
     return metals.contains(row['instrument_id']?.toString());
   }
 
-  List<Map<String, dynamic>> _readyRowsFrom(Iterable<Map<String, dynamic>> rows) {
-    final available = rows.where(_showInList).toList();
-    available.sort((a, b) {
-      final trailOrder = (_needsUpdate(b) ? 1 : 0).compareTo(_needsUpdate(a) ? 1 : 0);
-      if (trailOrder != 0) return trailOrder;
+  DateTime _newestStamp(Map<String, dynamic> row) {
+    final raw = row['setup_time']?.toString() ?? row['candle_time']?.toString() ?? '';
+    return DateTime.tryParse(raw)?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+  }
+
+  void _sortNewestFirst(List<Map<String, dynamic>> rows) {
+    rows.sort((a, b) {
+      final byTime = _newestStamp(b).compareTo(_newestStamp(a));
+      if (byTime != 0) return byTime;
       final metalOrder = (_isMetalFocus(b) ? 1 : 0).compareTo(_isMetalFocus(a) ? 1 : 0);
       if (metalOrder != 0) return metalOrder;
-      const metalRank = {'XAUUSD': 0, 'XAUUSD247': 1, 'XAGUSD': 2};
-      final leftMetal = metalRank[a['instrument_id']?.toString()] ?? 99;
-      final rightMetal = metalRank[b['instrument_id']?.toString()] ?? 99;
-      final metalIdOrder = leftMetal.compareTo(rightMetal);
-      if (metalIdOrder != 0 && _isMetalFocus(a) && _isMetalFocus(b)) return metalIdOrder;
       final leftTrust = a['trust_score'] is num ? (a['trust_score'] as num).toDouble() : -1;
       final rightTrust = b['trust_score'] is num ? (b['trust_score'] as num).toDouble() : -1;
-      final trustOrder = rightTrust.compareTo(leftTrust);
-      if (trustOrder != 0) return trustOrder;
-      final leftRate = a['win_rate'] is num ? (a['win_rate'] as num).toDouble() : -1;
-      final rightRate = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
-      final rateOrder = rightRate.compareTo(leftRate);
-      if (rateOrder != 0) return rateOrder;
-      final leftRr = a['rr1'] is num ? (a['rr1'] as num).toDouble() : -1;
-      final rightRr = b['rr1'] is num ? (b['rr1'] as num).toDouble() : -1;
-      final rrOrder = rightRr.compareTo(leftRr);
-      if (rrOrder != 0) return rrOrder;
-      final leftExp = a['expectancy'] is num ? (a['expectancy'] as num).toDouble() : -999;
-      final rightExp = b['expectancy'] is num ? (b['expectancy'] as num).toDouble() : -999;
-      final expOrder = rightExp.compareTo(leftExp);
-      if (expOrder != 0) return expOrder;
-      final left = DateTime.tryParse(a['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final right = DateTime.tryParse(b['setup_time']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return right.compareTo(left);
+      return rightTrust.compareTo(leftTrust);
     });
+  }
+
+  List<Map<String, dynamic>> _freshReadyRowsFrom(Iterable<Map<String, dynamic>> rows) {
+    final available = rows.where((row) => _showInList(row) && !_needsUpdate(row)).toList();
+    _sortNewestFirst(available);
     return available;
+  }
+
+  List<Map<String, dynamic>> _readyRowsFrom(Iterable<Map<String, dynamic>> rows) {
+    return _freshReadyRowsFrom(rows);
+  }
+
+  List<Map<String, dynamic>> _trailingRows() {
+    final rows = _orders.where(_needsUpdate).where((row) {
+      if (!_deskEnabled(row)) return false;
+      if (!_isHome) {
+        final style = row['style']?.toString() ?? 'liquidity';
+        if (style != widget.style) return false;
+      }
+      if (!_sessionAllows(row)) return false;
+      final status = _todoStatus[_tradeId(row)] ?? 'open';
+      return status != 'rejected';
+    }).toList();
+    _sortNewestFirst(rows);
+    return rows;
   }
 
   Widget _ticketBoard(int columns) {
@@ -1325,68 +1330,102 @@ class _HomePageState extends State<HomePage> {
     final scope = _isHome
         ? (_isWeekendPkt
             ? widget.weekendSession
-                ? 'Home · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD across every enabled desk.'
-                : 'Home · weekend session is off. Turn it on in Settings to watch XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
-            : 'Home · gold & silver first (XAUUSD / XAGUSD), then the rest of the Exness board.')
+                ? 'Home · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
+                : 'Home · weekend session is off.'
+            : 'Home · newest ready tickets. Trailing SL/TP stays in the right panel.')
         : (_isWeekendPkt
             ? widget.weekendSession
-                ? 'This desk only · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
-                : 'This desk only · weekend session is off.'
-            : 'This desk only · gold & silver ranked first when ready; open Home for every desk.');
+                ? 'This desk · weekend session on.'
+                : 'This desk · weekend session off.'
+            : 'This desk · newest ready first. Trailing updates stay on the right.');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          _isHome ? 'Home · Ready to place · ${available.length}' : 'Ready to place · ${available.length}',
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, letterSpacing: -0.2),
+          _isHome ? 'Ready · ${available.length}' : 'Ready · ${available.length}',
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.2),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 2),
         Text(
-          '$scope ${since == null ? '' : 'Cleared at $since. '}Sorted by desk trust, then win rate.',
-          style: const TextStyle(color: Color(0xFF8B98A5), height: 1.35),
+          '$scope ${since == null ? '' : 'Cleared $since. '}Newest first.',
+          style: const TextStyle(color: Color(0xFF8B98A5), height: 1.3, fontSize: 12),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Wrap(
           spacing: 6,
-          runSpacing: 6,
+          runSpacing: 4,
           children: [
-            StatusPill(label: _isHome ? '${widget.enabled.length} DESKS ON' : (widget.style).toUpperCase(), tone: 'live'),
+            StatusPill(label: _isHome ? '${widget.enabled.length} DESKS' : (widget.style).toUpperCase(), tone: 'live'),
             if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
-            const StatusPill(label: 'RR ≥ 1.10', tone: 'wait'),
+            const StatusPill(label: 'NEWEST FIRST', tone: 'wait'),
           ],
         ),
-        const SizedBox(height: 8),
-        const Panel(
-          child: Text(
-            '1 · Copy ticket   →   2 · Place in broker   →   3 · Tap Placed',
-            style: TextStyle(fontWeight: FontWeight.w600, letterSpacing: 0.2),
-          ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Copy → place in broker → Placed',
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: Color(0xFF8B98A5)),
+              ),
+            ),
+            OutlinedButton(
+              onPressed: _orders.isEmpty && _clearedAt != null ? null : _clearFromNow,
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              ),
+              child: const Text('Clear'),
+            ),
+          ],
         ),
-        const SizedBox(height: 8),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton(
-            onPressed: _orders.isEmpty && _clearedAt != null ? null : _clearFromNow,
-            child: const Text('Clear board'),
-          ),
-        ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         if (available.isEmpty)
           Panel(
+            padding: const EdgeInsets.all(10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Nothing ready yet', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-                const SizedBox(height: 6),
-                Text(_emptyReadyCopy(), style: const TextStyle(color: Color(0xFF8B98A5), height: 1.35)),
+                const Text('Nothing ready yet', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                const SizedBox(height: 4),
+                Text(_emptyReadyCopy(), style: const TextStyle(color: Color(0xFF8B98A5), height: 1.3, fontSize: 12)),
               ],
             ),
           ),
         ...cards,
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         _heldPanel(),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         _historyPanel(available),
+      ],
+    );
+  }
+
+  Widget _trailingPanel() {
+    final rows = _trailingRows();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Trailing · revise SL / TP · ${rows.length}',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: -0.2),
+        ),
+        const SizedBox(height: 2),
+        const Text(
+          'Placed tickets that need a stop or target update. Kept apart from newest Ready signals.',
+          style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.3),
+        ),
+        const SizedBox(height: 8),
+        if (rows.isEmpty)
+          const Panel(
+            padding: EdgeInsets.all(10),
+            child: Text(
+              'No trailing updates right now. When a placed trade needs SL/TP revised, it appears here.',
+              style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
+            ),
+          )
+        else
+          for (final row in rows) _trailCard(row),
       ],
     );
   }
@@ -1562,30 +1601,21 @@ class _HomePageState extends State<HomePage> {
   Widget _todoCard(Map<String, dynamic> row, {bool pad = true}) {
     final id = _tradeId(row);
     final status = _todoStatus[id] ?? 'open';
-    final needs = _needsUpdate(row);
-    final stage = row['manage_stage']?.toString();
-    final updateStop = row['manage_stop'] ?? row['stop'];
-    final updateAim = row['manage_aim'] ?? row['tp2'];
-    final updateTitle = stage == 'aim_tp3' ? 'Move the stop to TP1' : 'Move the stop to break even';
     final selected = row['instrument_id']?.toString() == _selected && (row['style']?.toString() ?? widget.style) == widget.style;
     final action = row['action']?.toString();
     final isBuy = action == 'BUY';
     final isSell = action == 'SELL';
     final actionColor = isBuy ? const Color(0xFF3DD68C) : isSell ? const Color(0xFFFF5D73) : const Color(0xFFE6B35A);
-    final sideLabel = isBuy ? 'BUY SIGNAL' : isSell ? 'SELL SIGNAL' : actionLabel(action);
-    final bannerLabel = needs
-        ? (stage == 'aim_tp3' ? '$sideLabel · TRAIL SL' : '$sideLabel · MOVE SL')
-        : sideLabel;
+    final sideLabel = isBuy ? 'BUY' : isSell ? 'SELL' : actionLabel(action);
     final rr = row['rr1'];
-    final quote = row['quote_status']?.toString() ?? row['data_status']?.toString() ?? '';
     final symbol = row['instrument_id']?.toString() ?? '';
     return Padding(
-      padding: EdgeInsets.only(bottom: pad ? 8 : 0),
+      padding: EdgeInsets.only(bottom: pad ? 6 : 0),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: selected ? const Color(0xFFD4A853) : actionColor, width: selected ? 2.5 : 2),
-          color: actionColor.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: selected ? const Color(0xFFD4A853) : actionColor.withValues(alpha: 0.85), width: selected ? 2 : 1.4),
+          color: actionColor.withValues(alpha: 0.08),
         ),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -1595,208 +1625,134 @@ class _HomePageState extends State<HomePage> {
             children: [
               Material(
                 color: actionColor,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                 child: InkWell(
                   onTap: () => _copySymbol(symbol),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                    child: Row(
                       children: [
                         Text(
-                          bannerLabel,
-                          style: const TextStyle(
-                            color: Color(0xFF061018),
-                            fontSize: 26,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 1.0,
-                            height: 1,
+                          sideLabel,
+                          style: const TextStyle(color: Color(0xFF061018), fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.6),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            symbol,
+                            style: const TextStyle(color: Color(0xFF061018), fontSize: 18, fontWeight: FontWeight.w900, height: 1),
                           ),
                         ),
-                        const SizedBox(height: 8),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    symbol,
-                                    style: const TextStyle(
-                                      color: Color(0xFF061018),
-                                      fontSize: 24,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: -0.3,
-                                      height: 1.05,
-                                    ),
-                                  ),
-                                  Text(
-                                    'Tap card to copy $symbol · ${actionLabel(action)}',
-                                    style: TextStyle(
-                                      color: const Color(0xFF061018).withValues(alpha: 0.72),
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Text(
-                                  _rate(row['win_rate']),
-                                  style: const TextStyle(color: Color(0xFF061018), fontSize: 22, fontWeight: FontWeight.w900),
-                                ),
-                                Text(
-                                  _timeLeftLabel(row),
-                                  style: TextStyle(
-                                    color: (_timeLeft(row)?.inMinutes ?? 99) <= 5
-                                        ? const Color(0xFF5A1020)
-                                        : const Color(0xFF061018).withValues(alpha: 0.75),
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
+                        Text(_rate(row['win_rate']), style: const TextStyle(color: Color(0xFF061018), fontSize: 15, fontWeight: FontWeight.w800)),
+                        const SizedBox(width: 8),
+                        Text(
+                          _timeLeftLabel(row),
+                          style: TextStyle(
+                            color: (_timeLeft(row)?.inMinutes ?? 99) <= 5 ? const Color(0xFF5A1020) : const Color(0xFF061018).withValues(alpha: 0.8),
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ),
               ),
-              Panel(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  StatusPill(label: sideLabel, tone: actionTone(action)),
-                  if (_isMetalFocus(row)) const StatusPill(label: 'METALS FOCUS', tone: 'live'),
-                  StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
-                  if (needs) const StatusPill(label: 'UPDATE SL', tone: 'wait'),
-                  Text(
-                    '${row['style_label'] ?? 'Liquidity'} · ${_winLabel(row)}${rr is num ? ' · RR ${rr.toStringAsFixed(2)}' : ''}${quote.isEmpty ? '' : ' · $quote'}',
-                    style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(_appearedLabel(row), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
-              if (row['style'] == 'liquidity' && row['heat_touches'] != null)
-                Text(_touchLine(row['heat_touches']), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
-              if (needs) ...[
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF2A2416),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFD4A853)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(updateTitle, style: const TextStyle(fontWeight: FontWeight.w700)),
-                      const SizedBox(height: 6),
-                      _copyButton('New SL', updateStop, const Color(0xFFFF5D73), entry: row['entry'], action: action),
-                      _copyButton('Next TP', updateAim, const Color(0xFF3DD68C), entry: row['entry'], action: action),
-                      const SizedBox(height: 6),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton(
-                          onPressed: () => _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'be'),
-                          child: const Text('SL updated'),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (_isMetalFocus(row)) const StatusPill(label: 'METALS', tone: 'live'),
+                        StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
+                        Text(
+                          '${row['style_label'] ?? 'Liquidity'}${rr is num ? ' · RR ${rr.toStringAsFixed(2)}' : ''}',
+                          style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 11),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 10),
-              Text(
-                '${actionLabel(action)} levels · tap to copy',
-                style: TextStyle(color: actionColor, fontSize: 13, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  _levelChip('Entry', row['entry'], const Color(0xFFD4A853)),
-                  _levelChip('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: action),
-                  _levelChip('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: action),
-                  _levelChip('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: action),
-                  _levelChip('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: action),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (status == 'open') ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () => _copyTicket(row),
-                        icon: const Icon(Icons.copy, size: 16),
-                        label: Text('Copy ${actionLabel(action)} ticket'),
-                      ),
+                        Text(_appearedLabel(row), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
+                        if (row['style'] == 'liquidity' && row['heat_touches'] != null)
+                          Text(_touchLine(row['heat_touches']), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(child: FilledButton(onPressed: () => _setTodo(id, 'placed'), child: const Text('Placed'))),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => _openTrade(row),
-                        child: const Text('Chart'),
-                      ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        _levelChip('Entry', row['entry'], const Color(0xFFD4A853), compact: true),
+                        _levelChip('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: action, compact: true),
+                        _levelChip('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: action, compact: true),
+                        _levelChip('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: action, compact: true),
+                        _levelChip('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: action, compact: true),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => _rejectTrade(id),
-                        child: const Text('Reject'),
+                    const SizedBox(height: 6),
+                    if (status == 'open')
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: () => _copyTicket(row),
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              ),
+                              child: Text('Copy $sideLabel', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: () => _setTodo(id, 'placed'),
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              ),
+                              child: const Text('Placed', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          OutlinedButton(
+                            onPressed: () => _openTrade(row),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            ),
+                            child: const Text('Chart', style: TextStyle(fontSize: 12)),
+                          ),
+                          const SizedBox(width: 4),
+                          OutlinedButton(
+                            onPressed: () => _rejectTrade(id),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            ),
+                            child: const Text('Skip', style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      )
+                    else
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              status == 'tp2'
+                                  ? 'Stop at TP1 · aim TP3'
+                                  : status == 'be' || status == 'tp1'
+                                      ? 'Stop at entry · aim TP2'
+                                      : 'Placed · waiting for trail',
+                              style: const TextStyle(fontSize: 12, color: Color(0xFF8B98A5)),
+                            ),
+                          ),
+                          TextButton(onPressed: () => _setTodo(id, 'open'), child: const Text('Clear')),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
-              ],
-              if (status != 'open' && !needs)
-                Row(
-                  children: [
-                    Expanded(child: Text(status == 'tp2' ? 'Stop is at TP1. Aim at TP3.' : status == 'be' || status == 'tp1' ? 'Stop is at entry. Aim at TP2.' : 'Order is placed. Stop stays until TP1.')),
-                    TextButton(onPressed: () => _setTodo(id, 'open'), child: const Text('Clear')),
-                  ],
-                ),
-              if (needs)
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => _openTrade(row),
-                        child: const Text('Chart'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        stage == 'aim_tp3' ? 'Trailing: move SL to TP1, then aim TP3.' : 'Trailing: move SL to break even.',
-                        style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 12),
-                      ),
-                    ),
-                  ],
-                ),
                   ],
                 ),
               ),
@@ -1807,37 +1763,119 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _levelChip(String name, Object? price, Color color, {Object? entry, String? action}) {
+  Widget _trailCard(Map<String, dynamic> row) {
+    final id = _tradeId(row);
+    final stage = row['manage_stage']?.toString();
+    final updateStop = row['manage_stop'] ?? row['stop'];
+    final updateAim = row['manage_aim'] ?? row['tp2'];
+    final updateTitle = stage == 'aim_tp3' ? 'Revise SL to TP1 · next aim TP3' : 'Revise SL to break even · next aim TP2';
+    final action = row['action']?.toString();
+    final isBuy = action == 'BUY';
+    final isSell = action == 'SELL';
+    final actionColor = isBuy ? const Color(0xFF3DD68C) : isSell ? const Color(0xFFFF5D73) : const Color(0xFFE6B35A);
+    final sideLabel = isBuy ? 'BUY' : isSell ? 'SELL' : actionLabel(action);
+    final symbol = row['instrument_id']?.toString() ?? '';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xFFD4A853), width: 1.5),
+          color: const Color(0xFF1A160C),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              decoration: BoxDecoration(
+                color: actionColor.withValues(alpha: 0.2),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(color: actionColor, borderRadius: BorderRadius.circular(6)),
+                    child: Text(sideLabel, style: const TextStyle(color: Color(0xFF061018), fontWeight: FontWeight.w900, fontSize: 13)),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(symbol, style: TextStyle(color: actionColor, fontSize: 17, fontWeight: FontWeight.w900)),
+                  ),
+                  const StatusPill(label: 'TRAIL', tone: 'wait'),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(updateTitle, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${row['style_label'] ?? 'Desk'} · ${row['trail'] ?? 'Update stop and target in the broker.'}',
+                    style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11, height: 1.3),
+                  ),
+                  const SizedBox(height: 8),
+                  _copyButton('New SL', updateStop, const Color(0xFFFF5D73), entry: row['entry'], action: action),
+                  _copyButton('Next TP', updateAim, const Color(0xFF3DD68C), entry: row['entry'], action: action),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: () => _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'be'),
+                          style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+                          child: const Text('SL / TP revised', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      OutlinedButton(
+                        onPressed: () => _openTrade(row),
+                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                        child: const Text('Chart', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _levelChip(String name, Object? price, Color color, {Object? entry, String? action, bool compact = false}) {
     final text = _copyPrice(price);
     final result = _resultLabel(price, entry, action);
     return InkWell(
       onTap: text.isEmpty ? null : () => _copyLevel(name, price),
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(8),
       child: Container(
-        constraints: const BoxConstraints(minWidth: 108),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        constraints: BoxConstraints(minWidth: compact ? 72 : 96),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 6 : 8),
         decoration: BoxDecoration(
           color: const Color(0xFF07111F),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: color.withValues(alpha: 0.7), width: 1.4),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: color.withValues(alpha: 0.7), width: 1.2),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 12, letterSpacing: 0.3)),
-            const SizedBox(height: 2),
-            Text(text.isEmpty ? '—' : text, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 17)),
-            if (result.isNotEmpty)
+            Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: compact ? 10 : 11, letterSpacing: 0.2)),
+            Text(text.isEmpty ? '—' : text, style: TextStyle(fontWeight: FontWeight.w900, fontSize: compact ? 13 : 15)),
+            if (!compact && result.isNotEmpty)
               Text(
                 result,
                 style: TextStyle(
                   color: result.startsWith('Win') ? const Color(0xFF3DD68C) : color,
-                  fontSize: 11,
+                  fontSize: 10,
                   fontWeight: FontWeight.w700,
                 ),
-              )
-            else
-              Text('Tap to copy', style: TextStyle(color: color.withValues(alpha: 0.8), fontSize: 11, fontWeight: FontWeight.w600)),
+              ),
           ],
         ),
       ),
