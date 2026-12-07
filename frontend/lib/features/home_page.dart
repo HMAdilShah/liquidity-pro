@@ -562,6 +562,24 @@ class _HomePageState extends State<HomePage> {
           'DE40',
           'AU200',
           'EU50',
+          'USDNOK',
+          'USDSEK',
+          'USDPLN',
+          'USDMXN',
+          'USDZAR',
+          'USDTRY',
+          'USDHKD',
+          'USDSGD',
+          'USDCNH',
+          'EURSEK',
+          'EURNOK',
+          'EURPLN',
+          'EURTRY',
+          'ADAUSD',
+          'DOGEUSD',
+          'DOTUSD',
+          'LINKUSD',
+          'BNBUSD',
         };
         _history = decoded
             .whereType<Map>()
@@ -879,6 +897,16 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Future<void> _copySymbol(Object? symbol) async {
+    final text = symbol?.toString().trim() ?? '';
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(duration: const Duration(milliseconds: 900), content: Text('$text copied')),
+    );
+  }
+
   String _copyPrice(Object? value) {
     if (value is! num) return '';
     final abs = value.abs();
@@ -1008,8 +1036,16 @@ class _HomePageState extends State<HomePage> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
-            ready ? 'Ready to place ${actionLabel(action)} ${shown['instrument_id']}' : '${shown['instrument_id']} plan',
+            ready ? 'Ready to place ${actionLabel(action)}' : 'Plan',
             style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700),
+          ),
+          InkWell(
+            onTap: () => _copySymbol(shown['instrument_id']),
+            borderRadius: BorderRadius.circular(6),
+            child: Text(
+              '${shown['instrument_id']}',
+              style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700, color: Color(0xFFD4A853)),
+            ),
           ),
           StatusPill(label: actionLabel(action), tone: actionTone(action)),
           if (shown['trust_label'] != null || shown['trust_score'] != null)
@@ -1310,9 +1346,13 @@ class _HomePageState extends State<HomePage> {
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  '${row['instrument_id']}',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                InkWell(
+                  onTap: () => _copySymbol(row['instrument_id']),
+                  borderRadius: BorderRadius.circular(4),
+                  child: Text(
+                    '${row['instrument_id']}',
+                    style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFFD4A853)),
+                  ),
                 ),
                 StatusPill(label: actionLabel(action), tone: actionTone(action)),
                 if (row['trust_label'] != null || row['trust_score'] != null)
@@ -1380,9 +1420,14 @@ class _HomePageState extends State<HomePage> {
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  '${actionLabel(action)} ${row['instrument_id']}',
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                Text(actionLabel(action), style: const TextStyle(fontWeight: FontWeight.w700)),
+                InkWell(
+                  onTap: () => _copySymbol(row['instrument_id']),
+                  borderRadius: BorderRadius.circular(4),
+                  child: Text(
+                    '${row['instrument_id']}',
+                    style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFFD4A853)),
+                  ),
                 ),
                 StatusPill(label: actionLabel(action), tone: actionTone(action)),
                 StatusPill(
@@ -1472,9 +1517,16 @@ class _HomePageState extends State<HomePage> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             StatusPill(label: actionLabel(action), tone: actionTone(action)),
-                            Text(
-                              '${row['instrument_id']}',
-                              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.3),
+                            InkWell(
+                              onTap: () => _copySymbol(row['instrument_id']),
+                              borderRadius: BorderRadius.circular(6),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                                child: Text(
+                                  '${row['instrument_id']}',
+                                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.3, color: Color(0xFFD4A853)),
+                                ),
+                              ),
                             ),
                             StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
                             if (needs) const StatusPill(label: 'UPDATE SL', tone: 'wait'),
