@@ -205,8 +205,15 @@ class _HomePageState extends State<HomePage> {
           throw ApiException('Home could not reach Yahoo prices for the watched pairs.');
         }
         if (all != null) {
+          final phase = all['scan_phase']?.toString();
+          final thin = phase == 'metals_quotes' || phase == 'metals';
+          final mergedRows = thin && liquidity != null
+              ? _mergeTradeRows(_rows(all), _rows(liquidity))
+              : _rows(all);
           comparison = {
             ...all,
+            'rows': mergedRows,
+            'trades': mergedRows,
             'quotes': all['quotes'] ?? liquidity?['quotes'] ?? liquidity?['rows'] ?? all['rows'],
           };
         } else {
@@ -1093,6 +1100,16 @@ class _HomePageState extends State<HomePage> {
 
   List<Map<String, dynamic>> _rows(Map<String, dynamic>? board) {
     return ((board?['rows'] as List?) ?? const []).whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
+  }
+
+  List<Map<String, dynamic>> _mergeTradeRows(List<Map<String, dynamic>> primary, List<Map<String, dynamic>> extra) {
+    final byId = <String, Map<String, dynamic>>{
+      for (final row in extra) _tradeId(row): row,
+    };
+    for (final row in primary) {
+      byId[_tradeId(row)] = row;
+    }
+    return byId.values.toList();
   }
 
   Map<String, dynamic>? _eligibleRow(Object? value) {
