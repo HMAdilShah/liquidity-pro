@@ -1259,11 +1259,24 @@ class _HomePageState extends State<HomePage> {
     return _readyRowsFrom(_orders);
   }
 
+  bool _isMetalFocus(Map<String, dynamic> row) {
+    if (row['metal_focus'] == true) return true;
+    const metals = {'XAUUSD', 'XAUUSD247', 'XAGUSD'};
+    return metals.contains(row['instrument_id']?.toString());
+  }
+
   List<Map<String, dynamic>> _readyRowsFrom(Iterable<Map<String, dynamic>> rows) {
     final available = rows.where(_showInList).toList();
     available.sort((a, b) {
       final trailOrder = (_needsUpdate(b) ? 1 : 0).compareTo(_needsUpdate(a) ? 1 : 0);
       if (trailOrder != 0) return trailOrder;
+      final metalOrder = (_isMetalFocus(b) ? 1 : 0).compareTo(_isMetalFocus(a) ? 1 : 0);
+      if (metalOrder != 0) return metalOrder;
+      const metalRank = {'XAUUSD': 0, 'XAUUSD247': 1, 'XAGUSD': 2};
+      final leftMetal = metalRank[a['instrument_id']?.toString()] ?? 99;
+      final rightMetal = metalRank[b['instrument_id']?.toString()] ?? 99;
+      final metalIdOrder = leftMetal.compareTo(rightMetal);
+      if (metalIdOrder != 0 && _isMetalFocus(a) && _isMetalFocus(b)) return metalIdOrder;
       final leftTrust = a['trust_score'] is num ? (a['trust_score'] as num).toDouble() : -1;
       final rightTrust = b['trust_score'] is num ? (b['trust_score'] as num).toDouble() : -1;
       final trustOrder = rightTrust.compareTo(leftTrust);
@@ -1314,12 +1327,12 @@ class _HomePageState extends State<HomePage> {
             ? widget.weekendSession
                 ? 'Home · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD across every enabled desk.'
                 : 'Home · weekend session is off. Turn it on in Settings to watch XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
-            : 'Home · every enabled desk across the watched Exness-listed symbols.')
+            : 'Home · gold & silver first (XAUUSD / XAGUSD), then the rest of the Exness board.')
         : (_isWeekendPkt
             ? widget.weekendSession
                 ? 'This desk only · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
                 : 'This desk only · weekend session is off.'
-            : 'This desk only · open Home to see every enabled strategy together.');
+            : 'This desk only · gold & silver ranked first when ready; open Home for every desk.');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1666,6 +1679,7 @@ class _HomePageState extends State<HomePage> {
                 runSpacing: 6,
                 children: [
                   StatusPill(label: sideLabel, tone: actionTone(action)),
+                  if (_isMetalFocus(row)) const StatusPill(label: 'METALS FOCUS', tone: 'live'),
                   StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
                   if (needs) const StatusPill(label: 'UPDATE SL', tone: 'wait'),
                   Text(
