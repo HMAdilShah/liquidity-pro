@@ -62,6 +62,8 @@ class _HomePageState extends State<HomePage> {
   bool _trail = true;
   bool _srShadow = false;
   bool _heardReady = false;
+  bool _behindSeeded = false;
+  final Set<String> _heardBehind = {};
   final Set<String> _heard = {};
   final Set<String> _heardEarlyEntries = {};
   final Map<String, _PendingAlert> _pendingAlerts = {};
@@ -249,6 +251,7 @@ class _HomePageState extends State<HomePage> {
       // Queue sounds only. They play from the card's first frame, after setState.
       _noticeReady(tradeRows);
       _noticeEarlyEntries(tradeRows);
+      _noticeBehind(tradeRows);
       _drainWorkerHeld(tradeRows);
       final readyRows = _readyRowsFrom(tradeRows);
       final chartTrade = _chartTradeFor(readyRows);
@@ -524,6 +527,7 @@ class _HomePageState extends State<HomePage> {
     if (tickets.isNotEmpty) {
       _noticeReady(merged.values.toList());
       _noticeEarlyEntries(merged.values.toList());
+      _noticeBehind(merged.values.toList());
     }
     setState(() {
       if (tickets.isNotEmpty) {
@@ -625,7 +629,12 @@ class _HomePageState extends State<HomePage> {
     _lastNag.removeWhere(
       (id, _) => !live.contains(id) && !_ackedSounds.contains(id),
     );
-    _pendingAlerts.removeWhere((id, _) => !live.contains(id) && !id.startsWith('early:'));
+    _pendingAlerts.removeWhere(
+      (id, _) =>
+          !live.contains(id) &&
+          !id.startsWith('early:') &&
+          !id.startsWith('behind:'),
+    );
     _ackedSounds.removeWhere((id) {
       final base = id.split(':trail:').first.split(':aim_').first;
       if (live.contains(id)) return false;
@@ -660,6 +669,48 @@ class _HomePageState extends State<HomePage> {
       _heardEarlyEntries.remove(_heardEarlyEntries.first);
     }
     _earlySeeded = true;
+  }
+
+  void _noticeBehind(List<Map<String, dynamic>> rows) {
+    final live = <String>{};
+    for (final row in rows) {
+      if (!_isHeldRow(row) || row['early_entry_available'] == true) continue;
+      final id = 'behind:${_tradeId(row)}';
+      live.add(id);
+      if (!_heardBehind.add(id)) continue;
+      if (!_behindSeeded) continue;
+      final entry = row['entry'];
+      final stop = row['stop'];
+      final explicit = row['early_entry_side']?.toString();
+      final side = explicit == 'BUY' || explicit == 'SELL'
+          ? explicit
+          : entry is num && stop is num && stop < entry
+          ? 'BUY'
+          : 'SELL';
+      final symbol = row['instrument_id']?.toString() ?? '';
+      final gate = row['gate']?.toString();
+      final why = gate == null || gate.isEmpty
+          ? 'Waiting for confirmation'
+          : 'Held by $gate';
+      _queueAlert(
+        id,
+        _PendingAlert(
+          sound: 'short',
+          title: 'BEHIND READY · $side · $symbol',
+          body:
+              '$why. Entry ${row['entry']}  SL ${row['stop']}  TP1 ${row['tp1']}',
+          tag: id,
+          row: row,
+        ),
+      );
+    }
+    _pendingAlerts.removeWhere(
+      (id, _) => id.startsWith('behind:') && !live.contains(id),
+    );
+    if (_heardBehind.length > 800) {
+      _heardBehind.remove(_heardBehind.first);
+    }
+    _behindSeeded = true;
   }
 
   _PendingAlert _readyAlert(Map<String, dynamic> row, bool trail) {
@@ -758,6 +809,14 @@ class _HomePageState extends State<HomePage> {
         (candidate) =>
             candidate['early_entry_available'] == true &&
             'early:${_tradeId({...candidate, 'action': side})}' == key,
+      );
+      if (!stillThere) return;
+    } else if (key.startsWith('behind:')) {
+      final stillThere = _orders.any(
+        (candidate) =>
+            'behind:${_tradeId(candidate)}' == key &&
+            _isHeldRow(candidate) &&
+            candidate['early_entry_available'] != true,
       );
       if (!stillThere) return;
     } else if (!_showInList(pending.row) && !_needsUpdate(pending.row)) {
@@ -2310,7 +2369,14 @@ class _HomePageState extends State<HomePage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (early.isNotEmpty) _earlyEntryPanel(early),
-        if (gated.isNotEmpty)
+        if (gated.isNotEmpty) ...[
+          for (final row in gated.take(24))
+            _SignalFrame(
+              signalId: 'behind:${_tradeId(row)}',
+              cue: _soundCue,
+              onFrame: _onSignalFrame,
+              child: const SizedBox.shrink(),
+            ),
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
             initiallyExpanded: _readyRows().isEmpty && early.isEmpty,
@@ -2324,6 +2390,7 @@ class _HomePageState extends State<HomePage> {
             ),
             children: [for (final row in gated.take(24)) _heldCard(row)],
           ),
+        ],
       ],
     );
   }
