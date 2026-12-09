@@ -14,7 +14,7 @@ if [ ! -f "$site/index.html" ] || [ ! -f "$site/lib/observer.js" ]; then
   echo "site/ is incomplete. Run scripts/build_release.sh first." >&2
   exit 1
 fi
-if [ ! -f "$site/sw.v16.js" ] && [ ! -f "$site/sw.v11.js" ] && [ ! -f "$site/sw.v10.js" ]; then
+if [ ! -f "$site/sw.v19.js" ] && [ ! -f "$site/sw.v18.js" ] && [ ! -f "$site/sw.v16.js" ] && [ ! -f "$site/sw.v11.js" ] && [ ! -f "$site/sw.v10.js" ]; then
   echo "site/ is missing the Pages service worker. Run scripts/build_release.sh first." >&2
   exit 1
 fi
@@ -22,12 +22,14 @@ fi
 echo "Preparing Pages artifact with base href $pages_base ..."
 mkdir -p "$work/pages"
 tar -C "$site" -cf - . | tar -C "$work/pages" -xf -
+find "$work/pages" -name '.DS_Store' -delete
 cd "$work/pages"
 # Grok builds use /; project Pages need the repo base path.
 if [ "$pages_base" != "/" ]; then
-  python3 - <<PY
+  PAGES_BASE_HREF="$pages_base" python3 - <<'PY'
+import os
 from pathlib import Path
-base = ${pages_base@Q}
+base = os.environ["PAGES_BASE_HREF"]
 for name in ("index.html", "404.html"):
     path = Path(name)
     if not path.exists():

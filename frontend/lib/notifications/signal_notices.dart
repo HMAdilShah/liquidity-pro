@@ -36,13 +36,17 @@ class _SignalNoticesState extends State<SignalNotices> {
 
   Future<void> _load() async {
     try {
-      final data = await widget.api.getJson('/api/alerts');
-      final rows = ((data['alerts'] as List?) ?? const []).whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
+      final data = await widget.api.getJson('/api/observer?style=all&trail=1');
+      final rows = ((data['rows'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((row) => row.cast<String, dynamic>())
+          .where((row) => (row['action'] == 'BUY' || row['action'] == 'SELL') && row['order_valid'] == true && row['fresh'] == true)
+          .toList();
       final now = DateTime.now().toUtc();
       for (final row in rows.reversed) {
         final id = row['id']?.toString() ?? '';
         if (id.isEmpty || _seen.contains(id)) continue;
-        final appeared = DateTime.tryParse(row['appeared_at']?.toString() ?? '')?.toUtc();
+        final appeared = DateTime.tryParse((row['setup_time'] ?? row['candle_time'])?.toString() ?? '')?.toUtc();
         final fresh = appeared != null && now.difference(appeared) < const Duration(minutes: 3);
         _seen.add(id);
         if (!_seeded && !fresh) continue;

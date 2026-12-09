@@ -16,7 +16,14 @@ class HomePage extends StatefulWidget {
     required this.api,
     this.style = 'home',
     this.onStyle,
-    this.enabled = const {'liquidity', 'price', 'swing', 'breakout', 'trendline', 'sr', 'position'},
+    this.enabled = const {
+      'liquidity',
+      'price',
+      'swing',
+      'breakout',
+      'trendline',
+      'position',
+    },
     this.weekendSession = true,
     this.chartVisible = true,
     this.alertSound = 'siren',
@@ -53,8 +60,17 @@ class _HomePageState extends State<HomePage> {
   bool _loading = true;
   bool _testing = false;
   bool _trail = true;
+  bool _srShadow = false;
   bool _heardReady = false;
   final Set<String> _heard = {};
+  final Set<String> _heardEarlyEntries = {};
+  final Map<String, _PendingAlert> _pendingAlerts = {};
+  final Set<String> _workerHeld = {};
+  final List<String> _latencyLog = [];
+  int _soundCue = 0;
+  String _audioState = 'unknown';
+  bool _earlySeeded = false;
+
   /// Tickets the user already clicked — siren stays off while they stay on the board.
   final Set<String> _ackedSounds = {};
   final Map<String, DateTime> _lastNag = {};
@@ -72,26 +88,41 @@ class _HomePageState extends State<HomePage> {
   bool _boardInFlight = false;
   DateTime? _lastHomeScan;
   Timer? _dismissSync;
+  Timer? _candleLoad;
 
   @override
   void initState() {
     super.initState();
     _alertPermission = alertPermission();
-    configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
+    configureReadyAlerts(
+      widget.enabled,
+      widget.weekendSession,
+      widget.alertSound,
+    );
     listenAlertDismissals(_onWorkerDismiss);
+    listenWorkerSignals(_onWorkerSignals);
     pingAlertWorker();
     _loadTodo().then((_) {
       if (mounted) _load(force: true);
     });
-    // Desk board every 8s; Home full-universe ~16s; alert worker every 4s.
+    // Home asks again every 8s once a full board is in, or every 5s while a partial scan is still filling in.
+    // The service worker reuses that board instead of starting a second universe scan.
     _refresh = Timer.periodic(const Duration(seconds: 5), (_) => _load());
-    _alertPing = Timer.periodic(const Duration(seconds: 3), (_) => pingAlertWorker());
+    _armCandleLoad();
+    _alertPing = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => pingAlertWorker(),
+    );
     // Tick every second so Valid/Expired labels update and expired cards drop immediately.
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       final dropped = _retireExpiredTickets(_orders);
-      if (dropped || _readyRows().isNotEmpty || _trailingRows().isNotEmpty) {
-        setState(() {});
+      final audio = browserAudioState();
+      if (dropped ||
+          audio != _audioState ||
+          _readyRows().isNotEmpty ||
+          _trailingRows().isNotEmpty) {
+        setState(() => _audioState = audio);
       }
     });
   }
@@ -102,7 +133,11 @@ class _HomePageState extends State<HomePage> {
     if (oldWidget.enabled != widget.enabled ||
         oldWidget.weekendSession != widget.weekendSession ||
         oldWidget.alertSound != widget.alertSound) {
-      configureReadyAlerts(widget.enabled, widget.weekendSession, widget.alertSound);
+      configureReadyAlerts(
+        widget.enabled,
+        widget.weekendSession,
+        widget.alertSound,
+      );
     }
     if (oldWidget.weekendSession != widget.weekendSession) {
       _selected = null;
@@ -134,6 +169,7 @@ class _HomePageState extends State<HomePage> {
     _alertPing?.cancel();
     _clock?.cancel();
     _dismissSync?.cancel();
+    _candleLoad?.cancel();
     super.dispose();
   }
 
@@ -144,92 +180,32 @@ class _HomePageState extends State<HomePage> {
         _isHome &&
         _board != null &&
         _lastHomeScan != null &&
-        now.difference(_lastHomeScan!) < const Duration(seconds: 16)) {
+        now.difference(_lastHomeScan!) < _homeScanGap()) {
       return;
     }
     final gen = ++_loadGen;
     _boardInFlight = true;
     try {
       final trail = _trail ? '1' : '0';
+      final shadow = _srShadow ? '1' : '0';
       late final Map<String, dynamic> board;
       late final List<Map<String, dynamic>> tradeRows;
       Map<String, dynamic> comparison = _comparison ?? const {};
       final fullUniverse = _isHome;
       if (_isHome) {
-        // Fetch liquidity + style=all together; paint quotes as soon as liquidity returns.
-        final liquidityFuture = widget.api.getJson(
-          '/api/observer?trail=$trail&style=liquidity',
-          timeout: const Duration(seconds: 35),
+        // One shared scan avoids competing Yahoo fan-outs and heavy-route throttling.
+        // The server returns its metals phase first, then later polls fill in the rest.
+        final all = await widget.api.getJson(
+          '/api/observer?style=all&trail=$trail&shadow=$shadow',
+          timeout: const Duration(seconds: 20),
         );
-        final allFuture = widget.api.getJson(
-          '/api/observer?style=all&trail=$trail',
-          timeout: const Duration(seconds: 45),
-        );
-        Map<String, dynamic>? liquidity;
-        try {
-          liquidity = await liquidityFuture;
-        } on ApiException {
-          liquidity = null;
-        }
-        if (liquidity != null && mounted && gen == _loadGen) {
-          final earlyQuotes = (liquidity['quotes'] as List?) ?? (liquidity['rows'] as List?) ?? const [];
-          if (earlyQuotes.isNotEmpty) {
-            setState(() {
-              _comparison = {
-                ...liquidity!,
-                'quotes': earlyQuotes,
-              };
-              // Liquidity returns first and only has one desk. Do not wipe the other
-              // ready tickets while the full board is still loading — that made the
-              // same signals vanish and then pop back together.
-              final keepRows = _orders.isNotEmpty ? _orders : _rows(liquidity);
-              _board = {
-                ...?_board,
-                ...liquidity,
-                'style': 'home',
-                'style_label': 'Home',
-                'title': 'Home',
-                'instruction':
-                    'Home lists every ready trade from the desks you leave on, across Exness-listed symbols only. Highest desk trust first, then win rate. You place every order. Nothing is sent.',
-                'rows': keepRows,
-                'quotes': earlyQuotes,
-              };
-              _orders = keepRows;
-              _error = null;
-              _loading = false;
-            });
-          }
-        }
-        Map<String, dynamic>? all;
-        try {
-          all = await allFuture;
-        } on ApiException {
-          all = null;
-        }
-        if (all == null && liquidity == null) {
-          throw ApiException('Home could not reach Yahoo prices for the watched pairs.');
-        }
-        if (all != null) {
-          final phase = all['scan_phase']?.toString();
-          final thin = phase == 'metals_quotes' || phase == 'metals' || phase == 'pins';
-          final mergedRows = thin
-              ? _mergeTradeRows(_rows(all), [
-                  ..._orders,
-                  if (liquidity != null) ..._rows(liquidity),
-                ])
-              : _rows(all);
-          comparison = {
-            ...all,
-            'rows': mergedRows,
-            'trades': mergedRows,
-            'quotes': all['quotes'] ?? liquidity?['quotes'] ?? liquidity?['rows'] ?? all['rows'],
-          };
-        } else {
-          comparison = {
-            ...liquidity!,
-            'quotes': liquidity['quotes'] ?? liquidity['rows'],
-          };
-        }
+        final comparisonRows = _rows(all);
+        comparison = {
+          ...all,
+          'rows': comparisonRows,
+          'trades': comparisonRows,
+          'quotes': all['quotes'] ?? all['rows'],
+        };
         if (!mounted || gen != _loadGen) return;
         _lastHomeScan = DateTime.now().toUtc();
         tradeRows = _rows(comparison);
@@ -245,7 +221,9 @@ class _HomePageState extends State<HomePage> {
         };
       } else {
         // Desk board is the critical path — never kick a full-universe scan from a desk poll.
-        board = await widget.api.getJson('/api/observer?trail=$trail&style=${widget.style}');
+        board = await widget.api.getJson(
+          '/api/observer?trail=$trail&style=${widget.style}&shadow=$shadow',
+        );
         if (!mounted || gen != _loadGen) return;
         tradeRows = _rows(board);
         comparison = {
@@ -260,78 +238,52 @@ class _HomePageState extends State<HomePage> {
       }
       final rows = _rows(board);
       final sessionRows = rows.where(_sessionAllows).toList();
+      final receivedAt = DateTime.now().toUtc();
+      for (final row in tradeRows) {
+        row['client_received_at'] = receivedAt.toIso8601String();
+        row.putIfAbsent('server_sent_at', () => board['server_sent_at']);
+      }
       _pruneClearedIds();
       _retireExpiredTickets(tradeRows);
-      // SW owns sirens while the tab is open; Flutter only tracks local nag state.
-      _noticeReady(tradeRows);
       _dropExpired(tradeRows, fullUniverse: fullUniverse);
+      // Queue sounds only. They play from the card's first frame, after setState.
+      _noticeReady(tradeRows);
+      _noticeEarlyEntries(tradeRows);
+      _drainWorkerHeld(tradeRows);
       final readyRows = _readyRowsFrom(tradeRows);
-      Map<String, dynamic>? chartTrade;
-      for (final row in readyRows) {
-        if (_openSymbol != null && row['instrument_id']?.toString() == _openSymbol) {
-          chartTrade = row;
-          break;
-        }
-      }
-      chartTrade ??= readyRows.isEmpty ? null : readyRows.first;
-      if (!_isHome && chartTrade != null && chartTrade['style']?.toString() != widget.style) {
-        chartTrade = null;
-        for (final row in readyRows) {
-          if (row['style']?.toString() == widget.style) {
-            chartTrade = row;
-            break;
-          }
-        }
-      }
-      await _archiveSignals(tradeRows, readyRows);
-      final selectedIsInSession = sessionRows.any((row) => row['instrument_id']?.toString() == _selected);
+      final chartTrade = _chartTradeFor(readyRows);
+      final selectedIsInSession = sessionRows.any(
+        (row) => row['instrument_id']?.toString() == _selected,
+      );
       final follow = _eligibleRow(board['follow']);
       final drawn = _eligibleRow(board['drawn']);
-      final preferred = chartTrade?['instrument_id']?.toString() ??
+      final preferred =
+          chartTrade?['instrument_id']?.toString() ??
           (selectedIsInSession ? _selected : null) ??
           follow?['instrument_id']?.toString() ??
           drawn?['instrument_id']?.toString() ??
-          (sessionRows.isEmpty ? null : sessionRows.first['instrument_id']?.toString());
-      Map<String, dynamic>? chart = _chart;
-      if (widget.chartVisible && preferred != null) {
-        final chartStyle = chartTrade?['style']?.toString() ?? widget.style;
-        final chartKey = '$preferred|$chartStyle|${chartTrade?['setup_time'] ?? ''}';
-        final shouldReloadChart = _chart == null || chartKey != _lastChartKey || gen % 3 == 1;
-        if (shouldReloadChart) {
-          final timeframe = chartStyle == 'position' ? 'D1' : 'M15';
-          try {
-            chart = await widget.api.getJson('/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle');
-            _lastChartKey = chartKey;
-            if (chartTrade != null) {
-              final rawDecision = (chart['decision'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
-              chart['decision'] = {
-                ...rawDecision,
-                'action': chartTrade['action'],
-                'entry': chartTrade['entry'],
-                'stop': chartTrade['original_stop'] ?? chartTrade['stop'],
-                'tp1': chartTrade['tp1'],
-                'tp2': chartTrade['tp2'],
-                'tp3': chartTrade['tp3'],
-                'order_valid': true,
-              };
-              chart['ticket_style'] = chartTrade['style_label'];
-            }
-          } on ApiException {
-            chart = _chart;
-          }
-        }
-      }
+          (sessionRows.isEmpty
+              ? null
+              : sessionRows.first['instrument_id']?.toString());
       if (!mounted || gen != _loadGen) return;
+      final stateAt = DateTime.now().toUtc();
+      for (final row in tradeRows) {
+        row['client_state_at'] = stateAt.toIso8601String();
+      }
       setState(() {
         _board = board;
         _orders = tradeRows;
         _comparison = comparison;
         _selected = preferred;
-        _chart = chart;
         _error = null;
         _loading = false;
         _alertPermission = alertPermission();
+        _audioState = browserAudioState();
+        _soundCue++;
       });
+      _publishBoard(board, tradeRows);
+      unawaited(_archiveSignals(tradeRows, readyRows));
+      unawaited(_refreshChart(gen, chartTrade, preferred, trail));
       unawaited(_refreshAlertStatus());
     } on ApiException catch (error) {
       if (!mounted || gen != _loadGen) return;
@@ -340,7 +292,8 @@ class _HomePageState extends State<HomePage> {
         if (_board != null) {
           _error = null;
           _loading = false;
-        } else if (_comparison != null && (_comparison!['quotes'] is List || _comparison!['rows'] is List)) {
+        } else if (_comparison != null &&
+            (_comparison!['quotes'] is List || _comparison!['rows'] is List)) {
           _board = {
             ..._comparison!,
             'style': 'home',
@@ -360,6 +313,141 @@ class _HomePageState extends State<HomePage> {
     } finally {
       if (gen == _loadGen) _boardInFlight = false;
     }
+  }
+
+  void _armCandleLoad() {
+    _candleLoad?.cancel();
+    const periodMs = 15 * 60 * 1000;
+    final delayMs =
+        periodMs -
+        (DateTime.now().toUtc().millisecondsSinceEpoch % periodMs) +
+        2000;
+    _candleLoad = Timer(Duration(milliseconds: delayMs), () {
+      if (!mounted) return;
+      _lastHomeScan = null;
+      _load(force: true);
+      _armCandleLoad();
+    });
+  }
+
+  Duration _homeScanGap() {
+    final phase = _board?['scan_phase']?.toString();
+    if (phase == 'priority' ||
+        phase == 'pins' ||
+        phase == 'metals' ||
+        phase == 'metals_quotes') {
+      return const Duration(seconds: 3);
+    }
+    if (phase == null || phase == 'complete' || phase == 'm15') {
+      return const Duration(seconds: 8);
+    }
+    return const Duration(seconds: 3);
+  }
+
+  Map<String, dynamic>? _chartTradeFor(List<Map<String, dynamic>> readyRows) {
+    Map<String, dynamic>? chartTrade;
+    for (final row in readyRows) {
+      if (_openSymbol != null &&
+          row['instrument_id']?.toString() == _openSymbol) {
+        chartTrade = row;
+        break;
+      }
+    }
+    chartTrade ??= readyRows.isEmpty ? null : readyRows.first;
+    if (!_isHome &&
+        chartTrade != null &&
+        chartTrade['style']?.toString() != widget.style) {
+      chartTrade = null;
+      for (final row in readyRows) {
+        if (row['style']?.toString() == widget.style) {
+          chartTrade = row;
+          break;
+        }
+      }
+    }
+    return chartTrade;
+  }
+
+  Future<void> _refreshChart(
+    int gen,
+    Map<String, dynamic>? chartTrade,
+    String? preferred,
+    String trail,
+  ) async {
+    if (!widget.chartVisible || preferred == null) return;
+    final chartStyle = chartTrade?['style']?.toString() ?? widget.style;
+    final chartKey = '$preferred|$chartStyle|${chartTrade?['setup_time'] ?? ''}';
+    final shouldReloadChart =
+        _chart == null || chartKey != _lastChartKey || gen % 3 == 1;
+    if (!shouldReloadChart) return;
+    final timeframe = chartStyle == 'position' ? 'D1' : 'M15';
+    try {
+      final chart = await widget.api.getJson(
+        '/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle',
+      );
+      if (!mounted || gen != _loadGen) return;
+      _lastChartKey = chartKey;
+      if (chartTrade != null) {
+        final rawDecision =
+            (chart['decision'] as Map?)?.cast<String, dynamic>() ??
+            const <String, dynamic>{};
+        chart['decision'] = {
+          ...rawDecision,
+          'action': chartTrade['action'],
+          'entry': chartTrade['entry'],
+          'stop': chartTrade['original_stop'] ?? chartTrade['stop'],
+          'tp1': chartTrade['tp1'],
+          'tp2': chartTrade['tp2'],
+          'tp3': chartTrade['tp3'],
+          'order_valid': true,
+        };
+        chart['ticket_style'] = chartTrade['style_label'];
+      }
+      setState(() => _chart = chart);
+    } on ApiException {
+      return;
+    }
+  }
+
+  void _publishBoard(
+    Map<String, dynamic> board,
+    List<Map<String, dynamic>> tradeRows,
+  ) {
+    final slim = tradeRows
+        .map(
+          (row) => {
+            'instrument_id': row['instrument_id'],
+            'action': row['action'],
+            'style': row['style'],
+            'order_valid': row['order_valid'],
+            'fresh': row['fresh'],
+            'setup_time': row['setup_time'],
+            'candle_time': row['candle_time'],
+            'signal_label': row['signal_label'],
+            'candle_label': row['candle_label'],
+            'entry': row['entry'],
+            'stop': row['stop'],
+            'tp1': row['tp1'],
+            'tp2': row['tp2'],
+            'tp3': row['tp3'],
+            'manage_stage': row['manage_stage'],
+            'manage_stop': row['manage_stop'],
+            'manage_aim': row['manage_aim'],
+            'trust_short': row['trust_short'],
+            'trust_label': row['trust_label'],
+            'desk': row['style_label'],
+          },
+        )
+        .toList();
+    publishWatchBoard(
+      jsonEncode({
+        'rows': slim,
+        'scan_phase': board['scan_phase'],
+        'symbols_live': board['symbols_live'],
+        'server_sent_at': board['server_sent_at'],
+        'scoreboard_updated_at': board['scoreboard_updated_at'],
+      }),
+    );
   }
 
   Future<void> _choose(String id) async {
@@ -415,13 +503,43 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _refreshAlertStatus() async {
-    try {
-      final status = await widget.api.getJson('/api/alerts?trail=${_trail ? 1 : 0}', timeout: const Duration(seconds: 20));
-      if (!mounted) return;
-      setState(() => _alertStatus = status);
-    } on ApiException {
-      // Keep prior watch note.
+    if (!mounted) return;
+    // Home already owns the full-universe scan. Read the watcher's result from the
+    // service worker instead of starting a second, independent serverless scan.
+    final worker = workerWatchStatus() ?? const <String, dynamic>{};
+    final tickets = <Map<String, dynamic>>[];
+    for (final raw in (worker['tickets'] as List? ?? const [])) {
+      if (raw is Map) tickets.add(Map<String, dynamic>.from(raw));
     }
+    final localReady = _readyRows();
+    final merged = <String, Map<String, dynamic>>{
+      for (final row in _orders) _tradeId(row): row,
+      for (final row in tickets) _tradeId(row): row,
+    };
+    final live = (_board?['symbols_live'] as num?)?.toInt();
+    final readyCount =
+        localReady.length > ((worker['ready_count'] as num?)?.toInt() ?? 0)
+        ? localReady.length
+        : ((worker['ready_count'] as num?)?.toInt() ?? 0);
+    if (tickets.isNotEmpty) {
+      _noticeReady(merged.values.toList());
+      _noticeEarlyEntries(merged.values.toList());
+    }
+    setState(() {
+      if (tickets.isNotEmpty) {
+        _orders = merged.values.toList();
+        if (_board != null) _board = {..._board!, 'rows': _orders};
+        _soundCue++;
+      }
+      _alertStatus = {
+        ...worker,
+        'ready_count': readyCount,
+        if (live != null) 'live_quotes': live,
+        'note': readyCount > 0
+            ? 'Watch found $readyCount placeable ticket${readyCount == 1 ? '' : 's'} in the current Home scan.'
+            : 'Home scan is responding. No current setup clears the accuracy and timing gates.',
+      };
+    });
   }
 
   String _alertWatchNote() {
@@ -430,8 +548,12 @@ class _HomePageState extends State<HomePage> {
     if (status == null) {
       return 'Watch status updates when Home refreshes. Tap Allow alerts if notifications are still blocked.';
     }
-    final ready = (status['ready_count'] as num?)?.toInt() ?? ((status['alerts'] as List?)?.length ?? 0);
-    final live = (status['live_quotes'] as num?)?.toInt() ?? (status['majors_warm'] as num?)?.toInt();
+    final ready =
+        (status['ready_count'] as num?)?.toInt() ??
+        ((status['alerts'] as List?)?.length ?? 0);
+    final live =
+        (status['live_quotes'] as num?)?.toInt() ??
+        (status['majors_warm'] as num?)?.toInt();
     final note = status['note']?.toString();
     final liveText = live == null ? '' : ' · $live live quotes';
     if (note != null && note.isNotEmpty) return '$note$liveText';
@@ -445,7 +567,9 @@ class _HomePageState extends State<HomePage> {
 
   bool _soundAcked(String id, String nagKey, {required bool trail}) {
     // Trailing uses its own ack key so Placed does not mute a later SL revise alert.
-    if (trail) return _ackedSounds.contains(nagKey) || _ackedSounds.contains('$id:trail:${nagKey.split(':').last}');
+    if (trail)
+      return _ackedSounds.contains(nagKey) ||
+          _ackedSounds.contains('$id:trail:${nagKey.split(':').last}');
     return _ackedSounds.contains(id) || _ackedSounds.contains(nagKey);
   }
 
@@ -456,14 +580,16 @@ class _HomePageState extends State<HomePage> {
     final nagKey = trail ? '$id:$stage' : id;
     if (trail) {
       _ackedSounds.add(nagKey);
-      if (stage != null && stage.isNotEmpty) _ackedSounds.add('$id:trail:$stage');
+      if (stage != null && stage.isNotEmpty)
+        _ackedSounds.add('$id:trail:$stage');
     } else {
       _ackedSounds.add(id);
       _ackedSounds.add(nagKey);
     }
     // Far-future stamp so Flutter poll does not re-arm this ticket.
     _lastNag[nagKey] = DateTime.now().toUtc().add(const Duration(days: 365));
-    if (!trail) _lastNag[id] = DateTime.now().toUtc().add(const Duration(days: 365));
+    if (!trail)
+      _lastNag[id] = DateTime.now().toUtc().add(const Duration(days: 365));
     _heard.add(id);
     stopReadySound();
     _syncDismissalsToWorker();
@@ -471,11 +597,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _noticeReady(List<Map<String, dynamic>> rows) {
-    // Open-tab siren is owned here so ready tickets always make noise even if
-    // the service worker path is quiet. SW still owns sticky OS notifications.
-    var play = false;
-    Map<String, dynamic>? firstDue;
-    var firstIsTrail = false;
+    // The first board only seeds tickets already on screen. Later dues wait
+    // for that card's frame before the siren or the desktop notice.
     final now = DateTime.now().toUtc();
     for (final row in rows) {
       if (!_showInList(row)) continue;
@@ -487,53 +610,204 @@ class _HomePageState extends State<HomePage> {
       final due = last == null || now.difference(last) >= _nagEvery;
       if (!due) continue;
       _heard.add(id);
-      _lastNag[nagKey] = now;
-      play = true;
-      firstDue ??= row;
-      firstIsTrail = trail;
+      if (!_heardReady) {
+        _lastNag[nagKey] = now;
+        continue;
+      }
+      _queueAlert(nagKey, _readyAlert(row, trail));
     }
     final live = <String>{
       for (final row in rows.where(_showInList))
-        _needsUpdate(row) ? '${_tradeId(row)}:${row['manage_stage']}' : _tradeId(row),
+        _needsUpdate(row)
+            ? '${_tradeId(row)}:${row['manage_stage']}'
+            : _tradeId(row),
     };
-    _lastNag.removeWhere((id, _) => !live.contains(id) && !_ackedSounds.contains(id));
+    _lastNag.removeWhere(
+      (id, _) => !live.contains(id) && !_ackedSounds.contains(id),
+    );
+    _pendingAlerts.removeWhere((id, _) => !live.contains(id) && !id.startsWith('early:'));
     _ackedSounds.removeWhere((id) {
       final base = id.split(':trail:').first.split(':aim_').first;
-      // Keep ack while any matching live nag key / trade id remains.
       if (live.contains(id)) return false;
       if (live.contains(base)) return false;
       return !live.any((key) => key.startsWith('$base:') || key == base);
     });
-    if (_heardReady && play) {
-      playReadySound(widget.alertSound);
-      final echoIds = {
-        if (firstDue != null) _tradeId(firstDue),
-        if (firstDue != null && firstIsTrail) '${_tradeId(firstDue)}:${firstDue['manage_stage']}',
-      };
-      Future<void>.delayed(const Duration(seconds: 12), () {
-        if (!mounted) return;
-        if (_readyRows().isEmpty && _trailingRows().isEmpty) return;
-        if (echoIds.any(_ackedSounds.contains)) return;
-        playReadySound(widget.alertSound);
-      });
-      if (firstDue != null) {
-        final action = firstDue['action']?.toString() ?? 'Plan';
-        final symbol = firstDue['instrument_id']?.toString() ?? '';
-        final side = action == 'BUY' ? 'BUY SIGNAL' : action == 'SELL' ? 'SELL SIGNAL' : actionLabel(action);
-        final stage = firstDue['manage_stage']?.toString();
-        final trailTitle = stage == 'aim_tp3' ? 'UPDATE SL → TP1' : 'UPDATE SL → break even';
-        showSignalNotice(
-          firstIsTrail ? '$trailTitle · $side · $symbol' : '$side · $symbol',
-          firstIsTrail
-              ? '$side. $trailTitle. New SL ${firstDue['manage_stop'] ?? firstDue['stop']}  Next TP ${firstDue['manage_aim'] ?? firstDue['tp2']}'
-              : '$side. Entry ${firstDue['entry']}  SL ${firstDue['stop']}  TP1 ${firstDue['tp1']}  TP2 ${firstDue['tp2']}  TP3 ${firstDue['tp3']}',
-          firstIsTrail ? '${_tradeId(firstDue)}:trail:$stage' : _tradeId(firstDue),
-        );
-      }
-      _syncDismissalsToWorker();
-      pingAlertWorker();
-    }
     _heardReady = true;
+  }
+
+  void _noticeEarlyEntries(List<Map<String, dynamic>> rows) {
+    for (final row in rows) {
+      if (row['early_entry_available'] != true) continue;
+      final side = row['early_entry_side']?.toString();
+      if (side != 'BUY' && side != 'SELL') continue;
+      final id = 'early:${_tradeId({...row, 'action': side})}';
+      if (!_heardEarlyEntries.add(id)) continue;
+      if (!_earlySeeded) continue;
+      final symbol = row['instrument_id']?.toString() ?? '';
+      _queueAlert(
+        id,
+        _PendingAlert(
+          sound: 'beep',
+          title: 'EARLY $side · $symbol',
+          body:
+              'Unconfirmed. Entry ${row['entry']}  SL ${row['stop']}  TP1 ${row['tp1']}',
+          tag: id,
+          row: row,
+        ),
+      );
+    }
+    if (_heardEarlyEntries.length > 600) {
+      _heardEarlyEntries.remove(_heardEarlyEntries.first);
+    }
+    _earlySeeded = true;
+  }
+
+  _PendingAlert _readyAlert(Map<String, dynamic> row, bool trail) {
+    final action = row['action']?.toString() ?? 'Plan';
+    final symbol = row['instrument_id']?.toString() ?? '';
+    final side = action == 'BUY'
+        ? 'BUY SIGNAL'
+        : action == 'SELL'
+        ? 'SELL SIGNAL'
+        : actionLabel(action);
+    final stage = row['manage_stage']?.toString();
+    final trailTitle = stage == 'aim_tp3'
+        ? 'UPDATE SL → TP1'
+        : 'UPDATE SL → break even';
+    final id = _tradeId(row);
+    return _PendingAlert(
+      sound: widget.alertSound,
+      title: trail ? '$trailTitle · $side · $symbol' : '$side · $symbol',
+      body: trail
+          ? '$side. $trailTitle. New SL ${row['manage_stop'] ?? row['stop']}  Next TP ${row['manage_aim'] ?? row['tp2']}'
+          : '$side. Entry ${row['entry']}  SL ${row['stop']}  TP1 ${row['tp1']}  TP2 ${row['tp2']}  TP3 ${row['tp3']}',
+      tag: trail ? '$id:trail:$stage' : id,
+      row: row,
+    );
+  }
+
+  void _queueAlert(String key, _PendingAlert alert) {
+    if (_pendingAlerts.containsKey(key)) return;
+    _pendingAlerts[key] = alert;
+  }
+
+  void _onWorkerSignals(List<String> ids, String sound) {
+    if (!_heardReady || ids.isEmpty) return;
+    var queued = false;
+    for (final id in ids) {
+      if (_ackedSounds.contains(id)) continue;
+      final row = _rowForAlertId(id);
+      if (row == null) {
+        _workerHeld.add(id);
+        continue;
+      }
+      final last = _lastNag[id];
+      final due = last == null || DateTime.now().toUtc().difference(last) >= _nagEvery;
+      if (!due || _pendingAlerts.containsKey(id)) continue;
+      final trail = id.contains(':trail:') || _needsUpdate(row);
+      final alert = _readyAlert(row, trail);
+      _pendingAlerts[id] = _PendingAlert(
+        sound: sound == 'beep' ? 'beep' : widget.alertSound,
+        title: alert.title,
+        body: alert.body,
+        tag: alert.tag,
+        row: row,
+      );
+      queued = true;
+    }
+    if (queued && mounted) setState(() => _soundCue++);
+  }
+
+  void _drainWorkerHeld(List<Map<String, dynamic>> rows) {
+    if (_workerHeld.isEmpty) return;
+    final found = <String>[];
+    for (final id in _workerHeld) {
+      final row = _rowForAlertId(id, rows);
+      if (row == null) continue;
+      found.add(id);
+      if (_ackedSounds.contains(id) || _pendingAlerts.containsKey(id)) continue;
+      final last = _lastNag[id];
+      if (last != null && DateTime.now().toUtc().difference(last) < _nagEvery) continue;
+      final trail = id.contains(':trail:') || _needsUpdate(row);
+      _pendingAlerts[id] = _readyAlert(row, trail);
+    }
+    _workerHeld.removeAll(found);
+  }
+
+  Map<String, dynamic>? _rowForAlertId(String id, [List<Map<String, dynamic>>? rows]) {
+    for (final row in rows ?? _orders) {
+      final tradeId = _tradeId(row);
+      if (tradeId == id) return row;
+      final stage = row['manage_stage']?.toString() ?? '';
+      if ('$tradeId:$stage' == id || '$tradeId:trail:$stage' == id) return row;
+    }
+    return null;
+  }
+
+  void _onSignalFrame(String key) {
+    final row = _rowForAlertId(key) ?? _pendingAlerts[key]?.row;
+    if (row != null && row['client_painted_at'] == null) {
+      row['client_painted_at'] = DateTime.now().toUtc().toIso8601String();
+      if (mounted) setState(() {});
+    }
+    final pending = _pendingAlerts.remove(key);
+    if (pending == null) return;
+    if (key.startsWith('early:')) {
+      final side = pending.row['early_entry_side']?.toString();
+      final stillThere = _orders.any(
+        (candidate) =>
+            candidate['early_entry_available'] == true &&
+            'early:${_tradeId({...candidate, 'action': side})}' == key,
+      );
+      if (!stillThere) return;
+    } else if (!_showInList(pending.row) && !_needsUpdate(pending.row)) {
+      return;
+    }
+    final now = DateTime.now().toUtc();
+    _lastNag[key] = now;
+    final painted = DateTime.tryParse(row?['client_painted_at']?.toString() ?? '');
+    final received = DateTime.tryParse(pending.row['client_received_at']?.toString() ?? '');
+    final available = DateTime.tryParse(
+      pending.row['signal_available_at']?.toString() ?? '',
+    ) ?? _appearedAt(pending.row);
+    final afterPaint = painted == null ? 0 : now.difference(painted).inMilliseconds;
+    final afterResponse = received == null ? null : now.difference(received);
+    final afterConfirm = available == null ? null : received?.difference(available);
+    final symbol = pending.row['instrument_id']?.toString() ?? key;
+    final side = pending.row['action']?.toString() ?? pending.row['early_entry_side']?.toString() ?? '';
+    _latencyLog.insert(
+      0,
+      '$symbol $side · confirm→board ${_shortDelay(afterConfirm)} · response→sound ${_shortDelay(afterResponse)} · sound ${afterPaint}ms after card',
+    );
+    if (_latencyLog.length > 6) _latencyLog.removeLast();
+    playReadySound(pending.sound, key);
+    showSignalNotice(pending.title, pending.body, pending.tag);
+    _syncDismissalsToWorker();
+  }
+
+  String _shortDelay(Duration? delay) {
+    if (delay == null) return '—';
+    if (delay.isNegative) return '0s';
+    if (delay.inMinutes >= 1) return '${delay.inMinutes}m ${delay.inSeconds.remainder(60)}s';
+    if (delay.inSeconds >= 1) return '${delay.inSeconds}.${(delay.inMilliseconds.remainder(1000) ~/ 100)}s';
+    return '${delay.inMilliseconds}ms';
+  }
+
+  String _deliveryLine(Map<String, dynamic> row) {
+    final confirmed = DateTime.tryParse(row['signal_available_at']?.toString() ?? '') ?? _appearedAt(row);
+    final received = DateTime.tryParse(row['client_received_at']?.toString() ?? '');
+    final painted = DateTime.tryParse(row['client_painted_at']?.toString() ?? '');
+    final quote = row['age_seconds'];
+    final parts = <String>[];
+    if (confirmed != null) parts.add('Confirmed ${_pktLabel(confirmed)}');
+    if (quote is num) parts.add('quote ${quote.round()}s old');
+    if (confirmed != null && received != null) {
+      parts.add('board ${_shortDelay(received.difference(confirmed))} after confirm');
+    }
+    if (received != null && painted != null) {
+      parts.add('card ${_shortDelay(painted.difference(received))} after response');
+    }
+    return parts.join(' · ');
   }
 
   void _onWorkerDismiss(String id) {
@@ -552,11 +826,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   String _emptyReadyCopy() {
-    if (widget.enabled.isEmpty) return 'Every desk is off. Turn one on in Settings.';
+    if (widget.enabled.isEmpty)
+      return 'Every desk is off. Turn one on in Settings.';
     if (_isWeekendPkt && !widget.weekendSession) {
       return 'Weekend session is off. No weekend trade will appear.';
     }
-    if (_loading || (_orders.isEmpty && (_board == null || _board!['rows'] == null))) {
+    if (_loading ||
+        (_orders.isEmpty && (_board == null || _board!['rows'] == null))) {
       return 'Still loading quotes across the watched pairs…';
     }
     final meta = _board ?? _comparison ?? const <String, dynamic>{};
@@ -587,10 +863,13 @@ class _HomePageState extends State<HomePage> {
         continue;
       }
       final style = id.split(':').first;
-      final close = style == 'position' ? const Duration(days: 1) : const Duration(minutes: 15);
+      final close = style == 'position'
+          ? const Duration(days: 1)
+          : const Duration(minutes: 15);
       final ready = style == 'position' ? _positionReadyWindow : _readyWindow;
       // Keep dismissals through the ready window plus a short buffer.
-      if (now.difference(setup.add(close)) <= ready + const Duration(hours: 6)) {
+      if (now.difference(setup.add(close)) <=
+          ready + const Duration(hours: 6)) {
         keep.add(id);
       }
     }
@@ -629,7 +908,8 @@ class _HomePageState extends State<HomePage> {
         ..._clearedIds,
         ..._ackedSounds,
         for (final entry in _todoStatus.entries)
-          if (entry.value != 'open' && !trailingIds.contains(entry.key)) entry.key,
+          if (entry.value != 'open' && !trailingIds.contains(entry.key))
+            entry.key,
       };
       // Trailing tickets that still need revise must keep SW alerts until clicked.
       dismissed.removeWhere(trailingIds.contains);
@@ -646,12 +926,15 @@ class _HomePageState extends State<HomePage> {
   Future<void> _loadTodo() async {
     final prefs = await SharedPreferences.getInstance();
     _prefsHold = prefs;
+    _srShadow = prefs.getBool('sr-shadow-mode') ?? false;
     if (!mounted) return;
     final raw = prefs.getString('trade-todo');
     if (raw != null && raw.isNotEmpty) {
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
-        _todoStatus = decoded.map((key, value) => MapEntry(key.toString(), value.toString()));
+        _todoStatus = decoded.map(
+          (key, value) => MapEntry(key.toString(), value.toString()),
+        );
       }
     }
     final cleared = prefs.getString('list-cleared-at');
@@ -689,7 +972,8 @@ class _HomePageState extends State<HomePage> {
   bool _isWatchedExnessSymbol(Map<String, dynamic> row) {
     final id = row['instrument_id']?.toString();
     if (id == null || id.isEmpty) return false;
-    // Denylist for pairs removed from Market Watch / FEEDS (kept even if prefs are stale).
+    // Keep only genuinely removed symbols filtered from old saved history. The Exness
+    // FX catalog includes the official exotics below, so they must survive cleanup.
     const delisted = {
       'TRXUSD',
       'AVAXUSD',
@@ -698,18 +982,7 @@ class _HomePageState extends State<HomePage> {
       'DE40',
       'AU200',
       'EU50',
-      'USDNOK',
-      'USDSEK',
-      'USDPLN',
-      'USDMXN',
-      'USDZAR',
       'USDTRY',
-      'USDHKD',
-      'USDSGD',
-      'USDCNH',
-      'EURSEK',
-      'EURNOK',
-      'EURPLN',
       'EURTRY',
       'ADAUSD',
       'DOGEUSD',
@@ -725,11 +998,15 @@ class _HomePageState extends State<HomePage> {
   }
 
   Duration _readyWindowFor(Map<String, dynamic> row) {
-    return (row['style']?.toString() ?? '') == 'position' ? _positionReadyWindow : _readyWindow;
+    return (row['style']?.toString() ?? '') == 'position'
+        ? _positionReadyWindow
+        : _readyWindow;
   }
 
   Duration _candleCloseFor(Map<String, dynamic> row) {
-    return (row['style']?.toString() ?? '') == 'position' ? const Duration(days: 1) : const Duration(minutes: 15);
+    return (row['style']?.toString() ?? '') == 'position'
+        ? const Duration(days: 1)
+        : const Duration(minutes: 15);
   }
 
   bool _isManageUpdate(Map<String, dynamic> row) {
@@ -757,7 +1034,9 @@ class _HomePageState extends State<HomePage> {
     if (_needsUpdate(row)) return false;
     final appearedAt = _appearedAt(row);
     if (appearedAt == null) return false;
-    return !DateTime.now().toUtc().isBefore(appearedAt.add(_readyWindowFor(row)));
+    return !DateTime.now().toUtc().isBefore(
+      appearedAt.add(_readyWindowFor(row)),
+    );
   }
 
   String _timeLeftLabel(Map<String, dynamic> row) {
@@ -798,18 +1077,25 @@ class _HomePageState extends State<HomePage> {
       _ackedSounds.add(id);
     }
     if (changed) {
-      _prefsHold?.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+      _prefsHold?.setString(
+        'list-cleared-ids',
+        jsonEncode(_clearedIds.toList()),
+      );
       stopReadySound();
       _syncDismissalsToWorker();
     }
     return changed;
   }
 
-  Future<void> _archiveSignals(List<Map<String, dynamic>> tradeRows, List<Map<String, dynamic>> readyRows) async {
+  Future<void> _archiveSignals(
+    List<Map<String, dynamic>> tradeRows,
+    List<Map<String, dynamic>> readyRows,
+  ) async {
     final readyIds = {for (final row in readyRows) _tradeId(row)};
     final byId = {
       for (final row in _history)
-        if (_isWatchedExnessSymbol(row)) _tradeId(row): Map<String, dynamic>.from(row),
+        if (_isWatchedExnessSymbol(row))
+          _tradeId(row): Map<String, dynamic>.from(row),
     };
     for (final row in tradeRows) {
       if (!_isWatchedExnessSymbol(row)) continue;
@@ -849,17 +1135,25 @@ class _HomePageState extends State<HomePage> {
       entry.value['status'] = live
           ? 'ready'
           : cleared
-              ? 'cleared'
-              : todo == 'rejected'
-                  ? 'rejected'
-                  : todo != 'open'
-                      ? 'placed'
-                      : 'expired';
+          ? 'cleared'
+          : todo == 'rejected'
+          ? 'rejected'
+          : todo != 'open'
+          ? 'placed'
+          : 'expired';
     }
     final sorted = byId.values.toList()
       ..sort((a, b) {
-        final left = DateTime.tryParse(a['setup_time']?.toString() ?? a['saved_at']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
-        final right = DateTime.tryParse(b['setup_time']?.toString() ?? b['saved_at']?.toString() ?? '') ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final left =
+            DateTime.tryParse(
+              a['setup_time']?.toString() ?? a['saved_at']?.toString() ?? '',
+            ) ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        final right =
+            DateTime.tryParse(
+              b['setup_time']?.toString() ?? b['saved_at']?.toString() ?? '',
+            ) ??
+            DateTime.fromMillisecondsSinceEpoch(0);
         return right.compareTo(left);
       });
     _history = sorted.take(120).toList();
@@ -874,7 +1168,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   bool get _isWeekendPkt {
-    final weekday = DateTime.now().toUtc().add(const Duration(hours: 5)).weekday;
+    final weekday = DateTime.now()
+        .toUtc()
+        .add(const Duration(hours: 5))
+        .weekday;
     return weekday == DateTime.saturday || weekday == DateTime.sunday;
   }
 
@@ -949,12 +1246,37 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _heldRows() {
     final held = _orders.where(_isHeldRow).toList();
     held.sort((a, b) {
-      final leftTrust = a['trust_score'] is num ? (a['trust_score'] as num).toDouble() : -1;
-      final rightTrust = b['trust_score'] is num ? (b['trust_score'] as num).toDouble() : -1;
+      DateTime? setupTime(Map<String, dynamic> row) {
+        for (final key in const ['setup_time', 'signal_time', 'candle_time']) {
+          final raw = row[key]?.toString();
+          if (raw == null || raw.isEmpty) continue;
+          final parsed = DateTime.tryParse(raw);
+          if (parsed != null) return parsed.toUtc();
+        }
+        return null;
+      }
+
+      final leftTime = setupTime(a)?.millisecondsSinceEpoch;
+      final rightTime = setupTime(b)?.millisecondsSinceEpoch;
+      if (leftTime != rightTime) {
+        if (leftTime == null) return 1;
+        if (rightTime == null) return -1;
+        return rightTime.compareTo(leftTime);
+      }
+      final leftTrust = a['trust_score'] is num
+          ? (a['trust_score'] as num).toDouble()
+          : -1;
+      final rightTrust = b['trust_score'] is num
+          ? (b['trust_score'] as num).toDouble()
+          : -1;
       final trustOrder = rightTrust.compareTo(leftTrust);
       if (trustOrder != 0) return trustOrder;
-      final leftRate = a['win_rate'] is num ? (a['win_rate'] as num).toDouble() : -1;
-      final rightRate = b['win_rate'] is num ? (b['win_rate'] as num).toDouble() : -1;
+      final leftRate = a['win_rate'] is num
+          ? (a['win_rate'] as num).toDouble()
+          : -1;
+      final rightRate = b['win_rate'] is num
+          ? (b['win_rate'] as num).toDouble()
+          : -1;
       return rightRate.compareTo(leftRate);
     });
     return held;
@@ -963,14 +1285,28 @@ class _HomePageState extends State<HomePage> {
   String _appearedLabel(Map<String, dynamic> row) {
     final raw = row['setup_time']?.toString();
     final parsed = raw == null || raw.isEmpty ? null : DateTime.tryParse(raw);
-    if (parsed != null) return 'On the list since ${_pktLabel(parsed.add(_candleCloseFor(row)))}';
+    if (parsed != null)
+      return 'On the list since ${_pktLabel(parsed.add(_candleCloseFor(row)))}';
     final label = row['signal_label']?.toString();
     if (label != null && label.isNotEmpty) return 'On the list since $label';
     return 'On the list since —';
   }
 
   String _pktLabel(DateTime time) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
     final pkt = time.toUtc().add(const Duration(hours: 5));
     final hour24 = pkt.hour;
     final period = hour24 >= 12 ? 'PM' : 'AM';
@@ -988,7 +1324,10 @@ class _HomePageState extends State<HomePage> {
     return false;
   }
 
-  void _dropExpired(List<Map<String, dynamic>> rows, {required bool fullUniverse}) {
+  void _dropExpired(
+    List<Map<String, dynamic>> rows, {
+    required bool fullUniverse,
+  }) {
     final byId = {for (final row in rows) _tradeId(row): row};
     final remove = <String>[];
     for (final entry in _todoStatus.entries) {
@@ -1036,7 +1375,10 @@ class _HomePageState extends State<HomePage> {
     final id = row['instrument_id']?.toString();
     final style = row['style']?.toString();
     _openSymbol = id;
-    if (!_isHome && style != null && style != widget.style && widget.onStyle != null) {
+    if (!_isHome &&
+        style != null &&
+        style != widget.style &&
+        widget.onStyle != null) {
       widget.onStyle!(style);
       return;
     }
@@ -1045,7 +1387,9 @@ class _HomePageState extends State<HomePage> {
 
   String _resultLabel(Object? level, Object? entry, String? action) {
     if (level is! num || entry is! num || entry == 0) return '';
-    final value = action == 'SELL' ? (entry - level) / entry * 100 : (level - entry) / entry * 100;
+    final value = action == 'SELL'
+        ? (entry - level) / entry * 100
+        : (level - entry) / entry * 100;
     final text = value.abs().toStringAsFixed(2);
     if (value > 0) return 'Win $text%';
     if (value < 0) return 'Loss $text%';
@@ -1053,15 +1397,25 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _copyTicket(Map<String, dynamic> row) async {
-    _ackSignalSound(row);
+    final earlyEntry = row['early_entry'] == true;
+    if (!earlyEntry) _ackSignalSound(row);
     final action = row['action']?.toString();
     final entry = row['entry'];
     String line(String name, Object? price) {
       final result = _resultLabel(price, entry, action);
-      return result.isEmpty ? '$name ${_copyPrice(price)}' : '$name ${_copyPrice(price)}  $result';
+      return result.isEmpty
+          ? '$name ${_copyPrice(price)}'
+          : '$name ${_copyPrice(price)}  $result';
     }
-    final side = action == 'BUY' ? 'BUY SIGNAL' : action == 'SELL' ? 'SELL SIGNAL' : actionLabel(action);
+
+    final side = action == 'BUY'
+        ? 'BUY SIGNAL'
+        : action == 'SELL'
+        ? 'SELL SIGNAL'
+        : actionLabel(action);
     final lines = [
+      if (earlyEntry)
+        'EARLY STARTER — UNCONFIRMED; only scale if this setup later becomes Ready',
       '$side ${row['instrument_id']}',
       'Side $side',
       'Entry ${_copyPrice(entry)}',
@@ -1073,18 +1427,69 @@ class _HomePageState extends State<HomePage> {
     await Clipboard.setData(ClipboardData(text: lines.join('\n')));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(duration: const Duration(milliseconds: 900), content: Text('$side ${row['instrument_id']} copied')),
+      SnackBar(
+        duration: const Duration(milliseconds: 1200),
+        content: Text(
+          '${earlyEntry ? 'Early ' : ''}$side ${row['instrument_id']} levels copied',
+        ),
+      ),
     );
   }
 
-  Future<void> _copyLevel(String name, Object? price, {Map<String, dynamic>? row}) async {
-    if (row != null) _ackSignalSound(row);
+  Future<void> _copyLevel(
+    String name,
+    Object? price, {
+    Map<String, dynamic>? row,
+  }) async {
+    if (row != null && row['early_entry'] != true) _ackSignalSound(row);
     final text = _copyPrice(price);
     if (text.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(duration: const Duration(milliseconds: 900), content: Text('$name $text copied')),
+      SnackBar(
+        duration: const Duration(milliseconds: 900),
+        content: Text('$name $text copied'),
+      ),
+    );
+  }
+
+  Future<void> _copyHeldLevels(Map<String, dynamic> row) async {
+    final explicitSide = row['early_entry_side']?.toString();
+    final entry = row['entry'];
+    final stop = row['stop'];
+    final side = explicitSide == 'BUY' || explicitSide == 'SELL'
+        ? explicitSide
+        : entry is num && stop is num && stop < entry
+        ? 'BUY'
+        : 'SELL';
+    String line(String name, Object? price) {
+      final result = _resultLabel(price, entry, side);
+      return result.isEmpty
+          ? '$name ${_copyPrice(price)}'
+          : '$name ${_copyPrice(price)}  $result';
+    }
+
+    final detail = row['gate_detail']?.toString();
+    final gate = row['gate']?.toString();
+    final lines = [
+      'BEHIND READY — HELD / NOT READY',
+      '$side ${row['instrument_id']}',
+      if (gate != null)
+        'Reason: $gate${detail == null || detail.isEmpty ? '' : ' · $detail'}',
+      line('Entry', entry),
+      line('SL', stop),
+      line('TP1', row['tp1']),
+      line('TP2', row['tp2']),
+      line('TP3', row['tp3']),
+    ];
+    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(milliseconds: 1400),
+        content: Text('${row['instrument_id']} held reference levels copied'),
+      ),
     );
   }
 
@@ -1095,22 +1500,35 @@ class _HomePageState extends State<HomePage> {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(duration: const Duration(milliseconds: 900), content: Text('$text copied')),
+      SnackBar(
+        duration: const Duration(milliseconds: 900),
+        content: Text('$text copied'),
+      ),
     );
   }
 
   String _copyPrice(Object? value) {
     if (value is! num) return '';
     final abs = value.abs();
-    final digits = abs >= 100 ? 2 : abs >= 10 ? 3 : 5;
+    final digits = abs >= 100
+        ? 2
+        : abs >= 10
+        ? 3
+        : 5;
     return value.toStringAsFixed(digits);
   }
 
   List<Map<String, dynamic>> _rows(Map<String, dynamic>? board) {
-    return ((board?['rows'] as List?) ?? const []).whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
+    return ((board?['rows'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((row) => row.cast<String, dynamic>())
+        .toList();
   }
 
-  List<Map<String, dynamic>> _mergeTradeRows(List<Map<String, dynamic>> primary, List<Map<String, dynamic>> extra) {
+  List<Map<String, dynamic>> _mergeTradeRows(
+    List<Map<String, dynamic>> primary,
+    List<Map<String, dynamic>> extra,
+  ) {
     final byId = <String, Map<String, dynamic>>{
       for (final row in extra) _tradeId(row): row,
     };
@@ -1128,18 +1546,25 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading && _board == null) return const Center(child: CircularProgressIndicator());
+    if (_loading && _board == null)
+      return const Center(child: CircularProgressIndicator());
     if (_error != null && _board == null) {
       return Panel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('Prices are not loading', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+            const Text(
+              'Prices are not loading',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            ),
             const SizedBox(height: 8),
             Text(_error!),
             const SizedBox(height: 12),
-            FilledButton(onPressed: () => _load(force: true), child: const Text('Try again')),
+            FilledButton(
+              onPressed: () => _load(force: true),
+              child: const Text('Try again'),
+            ),
           ],
         ),
       );
@@ -1153,15 +1578,29 @@ class _HomePageState extends State<HomePage> {
         break;
       }
     }
-    shown ??= _eligibleRow(_board?['follow']) ?? _eligibleRow(_board?['drawn']) ?? (quoteRows.isEmpty ? null : quoteRows.first);
+    shown ??=
+        _eligibleRow(_board?['follow']) ??
+        _eligibleRow(_board?['drawn']) ??
+        (quoteRows.isEmpty ? null : quoteRows.first);
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 980;
-        final follow = shown == null ? const <Widget>[] : _follow(shown, (_board?['record'] as Map?)?.cast<String, dynamic>());
-        final chart = widget.chartVisible ? _chartPanel() : const SizedBox.shrink();
+        final follow = shown == null
+            ? const <Widget>[]
+            : _follow(
+                shown,
+                (_board?['record'] as Map?)?.cast<String, dynamic>(),
+              );
+        final chart = widget.chartVisible
+            ? _chartPanel()
+            : const SizedBox.shrink();
         final tools = _tools(shown);
         final pairs = _pairGrid(quoteRows.isNotEmpty ? quoteRows : rows, wide);
-        final ticketColumns = !wide ? 1 : constraints.maxWidth >= 1400 ? 2 : 1;
+        final ticketColumns = !wide
+            ? 1
+            : constraints.maxWidth >= 1400
+            ? 2
+            : 1;
         final tickets = _ticketBoard(ticketColumns);
         final trailing = _trailingPanel();
         final details = _details(shown, pairs, tools, follow);
@@ -1171,10 +1610,7 @@ class _HomePageState extends State<HomePage> {
               tickets,
               const SizedBox(height: 10),
               trailing,
-              if (widget.chartVisible) ...[
-                const SizedBox(height: 10),
-                chart,
-              ],
+              if (widget.chartVisible) ...[const SizedBox(height: 10), chart],
               details,
             ],
           );
@@ -1182,18 +1618,13 @@ class _HomePageState extends State<HomePage> {
         return ListView(
           children: [
             SizedBox(
-              height: constraints.maxHeight > 720 ? constraints.maxHeight - 24 : 720,
+              height: constraints.maxHeight > 720
+                  ? constraints.maxHeight - 24
+                  : 720,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    flex: 3,
-                    child: ListView(
-                      children: [
-                        tickets,
-                      ],
-                    ),
-                  ),
+                  Expanded(flex: 3, child: ListView(children: [tickets])),
                   const SizedBox(width: 12),
                   Expanded(
                     flex: 2,
@@ -1220,12 +1651,52 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _quoteRows() {
     final raw = _board?['quotes'] ?? _comparison?['quotes'];
     if (raw is List) {
-      return raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList();
+      return raw
+          .whereType<Map>()
+          .map((row) => row.cast<String, dynamic>())
+          .toList();
     }
     return const [];
   }
 
-  List<Widget> _follow(Map<String, dynamic> shown, Map<String, dynamic>? overall) {
+  List<Map<String, dynamic>> _srShadowRows() {
+    if (!_srShadow) return const [];
+    final bySymbol = <String, Map<String, dynamic>>{};
+    for (final row in [..._quoteRows(), ..._rows(_board)]) {
+      final candidate = row['sr_shadow'];
+      final id = row['instrument_id']?.toString();
+      final stats = row['sr_shadow_stats'];
+      if (id == null || stats is! Map) continue;
+      bySymbol[id] = {
+        'instrument_id': id,
+        'candidate': candidate is Map
+            ? candidate.cast<String, dynamic>()
+            : null,
+        'stats': stats.cast<String, dynamic>(),
+      };
+    }
+    final rows = bySymbol.values.toList()
+      ..sort(
+        (a, b) => ((b['candidate'] as Map?)?['setup_time']?.toString() ?? '')
+            .compareTo(
+              (a['candidate'] as Map?)?['setup_time']?.toString() ?? '',
+            ),
+      );
+    return rows;
+  }
+
+  Future<void> _setSrShadow(bool value) async {
+    setState(() => _srShadow = value);
+    final prefs = _prefsHold ?? await SharedPreferences.getInstance();
+    _prefsHold = prefs;
+    await prefs.setBool('sr-shadow-mode', value);
+    await _load(force: true);
+  }
+
+  List<Widget> _follow(
+    Map<String, dynamic> shown,
+    Map<String, dynamic>? overall,
+  ) {
     final action = shown['action']?.toString();
     final ready = action == 'BUY' || action == 'SELL';
     final entry = shown['entry'];
@@ -1244,22 +1715,40 @@ class _HomePageState extends State<HomePage> {
             borderRadius: BorderRadius.circular(6),
             child: Text(
               '${shown['instrument_id']}',
-              style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w700, color: Color(0xFFD4A853)),
+              style: const TextStyle(
+                fontSize: 28,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFFD4A853),
+              ),
             ),
           ),
           StatusPill(label: actionLabel(action), tone: actionTone(action)),
           if (shown['trust_label'] != null || shown['trust_score'] != null)
-            StatusPill(label: trustPillLabel(shown), tone: trustTone(shown['trust_tone'])),
-          Text(_appearedLabel(shown), style: const TextStyle(color: Color(0xFF8B98A5))),
+            StatusPill(
+              label: trustPillLabel(shown),
+              tone: trustTone(shown['trust_tone']),
+            ),
+          Text(
+            _appearedLabel(shown),
+            style: const TextStyle(color: Color(0xFF8B98A5)),
+          ),
         ],
       ),
       const SizedBox(height: 8),
-      Text(shown['plan']?.toString() ?? 'You place this trade yourself. No order is sent.'),
+      Text(
+        shown['plan']?.toString() ??
+            'You place this trade yourself. No order is sent.',
+      ),
       if (shown['trust_note'] != null) ...[
         const SizedBox(height: 4),
-        Text(shown['trust_note'].toString(), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+        Text(
+          shown['trust_note'].toString(),
+          style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+        ),
       ],
-      if (widget.style == 'liquidity' && shown['heatmap'] is List && (shown['heatmap'] as List).isNotEmpty) ...[
+      if (widget.style == 'liquidity' &&
+          shown['heatmap'] is List &&
+          (shown['heatmap'] as List).isNotEmpty) ...[
         const SizedBox(height: 12),
         _heatmap(shown),
       ],
@@ -1276,25 +1765,41 @@ class _HomePageState extends State<HomePage> {
         ],
       ),
       const SizedBox(height: 12),
-      _recordCard(shown['instrument_id']?.toString() ?? '', (shown['record'] as Map?)?.cast<String, dynamic>(), overall),
+      _recordCard(
+        shown['instrument_id']?.toString() ?? '',
+        (shown['record'] as Map?)?.cast<String, dynamic>(),
+        overall,
+      ),
       const SizedBox(height: 12),
     ];
   }
 
   Widget _heatmap(Map<String, dynamic> shown) {
     final raw = shown['heatmap'];
-    final levels = raw is List ? raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).toList() : <Map<String, dynamic>>[];
+    final levels = raw is List
+        ? raw
+              .whereType<Map>()
+              .map((row) => row.cast<String, dynamic>())
+              .toList()
+        : <Map<String, dynamic>>[];
     if (levels.isEmpty) {
-      return const Text('The liquidity heatmap has no stacked level on this symbol yet.');
+      return const Text(
+        'The liquidity heatmap has no stacked level on this symbol yet.',
+      );
     }
     final entry = shown['entry'];
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Liquidity heatmap', style: TextStyle(fontWeight: FontWeight.w700)),
+          const Text(
+            'Liquidity heatmap',
+            style: TextStyle(fontWeight: FontWeight.w700),
+          ),
           const SizedBox(height: 4),
-          const Text('Brighter levels were touched more often. A ready trade sweeps one of the hotter levels, not a single swing.'),
+          const Text(
+            'Brighter levels were touched more often. A ready trade sweeps one of the hotter levels, not a single swing.',
+          ),
           const SizedBox(height: 8),
           for (final level in levels)
             Padding(
@@ -1302,8 +1807,12 @@ class _HomePageState extends State<HomePage> {
               child: Text(
                 '${level['side'] == 'BSL' ? 'Buy-side' : 'Sell-side'}  ${pretty(level['price'])}  ·  ${pretty(level['touches'])} touches${_heatMark(level, entry)}',
                 style: TextStyle(
-                  fontWeight: _nearEntry(level['price'], entry) ? FontWeight.w700 : FontWeight.w400,
-                  color: _nearEntry(level['price'], entry) ? const Color(0xFFD4A853) : const Color(0xFFC5CED6),
+                  fontWeight: _nearEntry(level['price'], entry)
+                      ? FontWeight.w700
+                      : FontWeight.w400,
+                  color: _nearEntry(level['price'], entry)
+                      ? const Color(0xFFD4A853)
+                      : const Color(0xFFC5CED6),
                 ),
               ),
             ),
@@ -1326,14 +1835,21 @@ class _HomePageState extends State<HomePage> {
     return _nearEntry(level['price'], entry) ? '  ·  swept level' : '';
   }
 
-  Widget _recordCard(String symbol, Map<String, dynamic>? record, Map<String, dynamic>? overall) {
+  Widget _recordCard(
+    String symbol,
+    Map<String, dynamic>? record,
+    Map<String, dynamic>? overall,
+  ) {
     final item = record ?? const <String, dynamic>{};
     final all = overall ?? const <String, dynamic>{};
     return Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('$symbol track record', style: const TextStyle(fontWeight: FontWeight.w700)),
+          Text(
+            '$symbol track record',
+            style: const TextStyle(fontWeight: FontWeight.w700),
+          ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 16,
@@ -1348,9 +1864,13 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
           const SizedBox(height: 8),
-          Text('All symbols: ${pretty(all['sl'])} stops hit, ${pretty(all['tp'])} targets hit.'),
+          Text(
+            'All symbols: ${pretty(all['sl'])} stops hit, ${pretty(all['tp'])} targets hit.',
+          ),
           const SizedBox(height: 4),
-          const Text('A target is the furthest of TP1, TP2, and TP3 reached before the stop. If one candle touches both, it counts as a stop.'),
+          const Text(
+            'A target is the furthest of TP1, TP2, and TP3 reached before the stop. If one candle touches both, it counts as a stop.',
+          ),
         ],
       ),
     );
@@ -1360,13 +1880,29 @@ class _HomePageState extends State<HomePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)),
-        Text(pretty(value ?? 0), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+        Text(
+          label,
+          style: TextStyle(
+            color: color,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        Text(
+          pretty(value ?? 0),
+          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+        ),
       ],
     );
   }
 
-  Widget _level(String name, Object? price, Object? entry, Color color, String? action) {
+  Widget _level(
+    String name,
+    Object? price,
+    Object? entry,
+    Color color,
+    String? action,
+  ) {
     return InkWell(
       onTap: price == null ? null : () => _copyLevel(name, price),
       child: Container(
@@ -1380,10 +1916,25 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w700)),
+            Text(
+              name,
+              style: TextStyle(color: color, fontWeight: FontWeight.w700),
+            ),
             const SizedBox(height: 4),
-            Text(pretty(price), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-            Text(name == 'Entry' ? 'Tap to copy' : _resultLabel(price, entry, action), style: TextStyle(color: _resultLabel(price, entry, action).startsWith('Win') ? const Color(0xFF3DD68C) : color)),
+            Text(
+              pretty(price),
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+            ),
+            Text(
+              name == 'Entry'
+                  ? 'Tap to copy'
+                  : _resultLabel(price, entry, action),
+              style: TextStyle(
+                color: _resultLabel(price, entry, action).startsWith('Win')
+                    ? const Color(0xFF3DD68C)
+                    : color,
+              ),
+            ),
           ],
         ),
       ),
@@ -1401,29 +1952,43 @@ class _HomePageState extends State<HomePage> {
   }
 
   DateTime _newestStamp(Map<String, dynamic> row) {
-    final raw = row['setup_time']?.toString() ?? row['candle_time']?.toString() ?? '';
-    return DateTime.tryParse(raw)?.toUtc() ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final raw =
+        row['setup_time']?.toString() ?? row['candle_time']?.toString() ?? '';
+    return DateTime.tryParse(raw)?.toUtc() ??
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
   }
 
   void _sortNewestFirst(List<Map<String, dynamic>> rows) {
     rows.sort((a, b) {
       final byTime = _newestStamp(b).compareTo(_newestStamp(a));
       if (byTime != 0) return byTime;
-      final metalOrder = (_isMetalFocus(b) ? 1 : 0).compareTo(_isMetalFocus(a) ? 1 : 0);
+      final metalOrder = (_isMetalFocus(b) ? 1 : 0).compareTo(
+        _isMetalFocus(a) ? 1 : 0,
+      );
       if (metalOrder != 0) return metalOrder;
-      final leftTrust = a['trust_score'] is num ? (a['trust_score'] as num).toDouble() : -1;
-      final rightTrust = b['trust_score'] is num ? (b['trust_score'] as num).toDouble() : -1;
+      final leftTrust = a['trust_score'] is num
+          ? (a['trust_score'] as num).toDouble()
+          : -1;
+      final rightTrust = b['trust_score'] is num
+          ? (b['trust_score'] as num).toDouble()
+          : -1;
       return rightTrust.compareTo(leftTrust);
     });
   }
 
-  List<Map<String, dynamic>> _freshReadyRowsFrom(Iterable<Map<String, dynamic>> rows) {
-    final available = rows.where((row) => _showInList(row) && !_needsUpdate(row)).toList();
+  List<Map<String, dynamic>> _freshReadyRowsFrom(
+    Iterable<Map<String, dynamic>> rows,
+  ) {
+    final available = rows
+        .where((row) => _showInList(row) && !_needsUpdate(row))
+        .toList();
     _sortNewestFirst(available);
     return available;
   }
 
-  List<Map<String, dynamic>> _readyRowsFrom(Iterable<Map<String, dynamic>> rows) {
+  List<Map<String, dynamic>> _readyRowsFrom(
+    Iterable<Map<String, dynamic>> rows,
+  ) {
     return _freshReadyRowsFrom(rows);
   }
 
@@ -1449,51 +2014,76 @@ class _HomePageState extends State<HomePage> {
       cards.addAll(available.map(_todoCard));
     } else {
       for (var index = 0; index < available.length; index += columns) {
-        cards.add(Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var offset = 0; offset < columns; offset++) ...[
-                if (offset > 0) const SizedBox(width: 8),
-                Expanded(child: index + offset < available.length ? _todoCard(available[index + offset], pad: false) : const SizedBox.shrink()),
+        cards.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var offset = 0; offset < columns; offset++) ...[
+                  if (offset > 0) const SizedBox(width: 8),
+                  Expanded(
+                    child: index + offset < available.length
+                        ? _todoCard(available[index + offset], pad: false)
+                        : const SizedBox.shrink(),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ));
+        );
       }
     }
     final since = _clearedAt == null ? null : _pktLabel(_clearedAt!);
     final scope = _isHome
         ? (_isWeekendPkt
-            ? widget.weekendSession
-                ? 'Home · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
-                : 'Home · weekend session is off.'
-            : 'Home · newest ready tickets. Trailing SL/TP stays in the right panel.')
+              ? widget.weekendSession
+                    ? 'Home · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
+                    : 'Home · weekend session is off.'
+              : 'Home · newest ready tickets. Trailing SL/TP stays in the right panel.')
         : (_isWeekendPkt
-            ? widget.weekendSession
-                ? 'This desk · weekend session on.'
-                : 'This desk · weekend session off.'
-            : 'This desk · newest ready first. Trailing updates stay on the right.');
+              ? widget.weekendSession
+                    ? 'This desk · weekend session on.'
+                    : 'This desk · weekend session off.'
+              : 'This desk · newest ready first. Trailing updates stay on the right.');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          _isHome ? 'Ready · ${available.length}' : 'Ready · ${available.length}',
-          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, letterSpacing: -0.2),
+          _isHome
+              ? 'Ready · ${available.length}'
+              : 'Ready · ${available.length}',
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.2,
+          ),
         ),
         const SizedBox(height: 2),
         Text(
           '$scope ${since == null ? '' : 'Cleared $since. '}Newest first.',
-          style: const TextStyle(color: Color(0xFF8B98A5), height: 1.3, fontSize: 12),
+          style: const TextStyle(
+            color: Color(0xFF8B98A5),
+            height: 1.3,
+            fontSize: 12,
+          ),
         ),
         const SizedBox(height: 6),
         Wrap(
           spacing: 6,
           runSpacing: 4,
           children: [
-            StatusPill(label: _isHome ? '${widget.enabled.length} DESKS' : (widget.style).toUpperCase(), tone: 'live'),
-            if (_isWeekendPkt) StatusPill(label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF', tone: widget.weekendSession ? 'live' : 'muted'),
+            StatusPill(
+              label: _isHome
+                  ? '${widget.enabled.length} DESKS'
+                  : (widget.style).toUpperCase(),
+              tone: 'live',
+            ),
+            if (_isWeekendPkt)
+              StatusPill(
+                label: widget.weekendSession ? 'WEEKEND ON' : 'WEEKEND OFF',
+                tone: widget.weekendSession ? 'live' : 'muted',
+              ),
             const StatusPill(label: 'NEWEST FIRST', tone: 'wait'),
           ],
         ),
@@ -1503,14 +2093,23 @@ class _HomePageState extends State<HomePage> {
             Expanded(
               child: Text(
                 'Copy → place in broker → Placed',
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: Color(0xFF8B98A5)),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12,
+                  color: Color(0xFF8B98A5),
+                ),
               ),
             ),
             OutlinedButton(
-              onPressed: _orders.isEmpty && _clearedAt != null ? null : _clearFromNow,
+              onPressed: _orders.isEmpty && _clearedAt != null
+                  ? null
+                  : _clearFromNow,
               style: OutlinedButton.styleFrom(
                 visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
               ),
               child: const Text('Clear'),
             ),
@@ -1523,18 +2122,141 @@ class _HomePageState extends State<HomePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Nothing ready yet', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                const Text(
+                  'Nothing ready yet',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                ),
                 const SizedBox(height: 4),
-                Text(_emptyReadyCopy(), style: const TextStyle(color: Color(0xFF8B98A5), height: 1.3, fontSize: 12)),
+                Text(
+                  _emptyReadyCopy(),
+                  style: const TextStyle(
+                    color: Color(0xFF8B98A5),
+                    height: 1.3,
+                    fontSize: 12,
+                  ),
+                ),
               ],
             ),
           ),
         ...cards,
+        _srShadowPanel(),
         const SizedBox(height: 8),
         _heldPanel(),
         const SizedBox(height: 8),
         _historyPanel(available),
       ],
+    );
+  }
+
+  Widget _srShadowPanel() {
+    if (!_srShadow) return const SizedBox.shrink();
+    final allRows = _srShadowRows();
+    final rows = allRows.where((row) => row['candidate'] is Map).toList();
+    var closed = 0;
+    var wins = 0;
+    var weightedR = 0.0;
+    for (final row in allRows) {
+      final stats = row['stats'] as Map<String, dynamic>;
+      final count = stats['closed'] is num
+          ? (stats['closed'] as num).toInt()
+          : 0;
+      closed += count;
+      wins += stats['wins'] is num ? (stats['wins'] as num).toInt() : 0;
+      if (stats['average_r'] is num)
+        weightedR += (stats['average_r'] as num).toDouble() * count;
+    }
+    final rate = closed == 0
+        ? '—'
+        : '${(wins * 100 / closed).toStringAsFixed(1)}%';
+    final averageR = closed == 0
+        ? '—'
+        : '${(weightedR / closed).toStringAsFixed(2)}R';
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Panel(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'S/R shadow · ${rows.length} candidates',
+              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              'Yahoo-mirror M15 replay: $closed closed · WR $rate · avg $averageR. Same-candle stop/target counts as a stop; this is not Exness execution data.',
+              style: const TextStyle(
+                color: Color(0xFF8B98A5),
+                height: 1.3,
+                fontSize: 11,
+              ),
+            ),
+            const SizedBox(height: 6),
+            if (rows.isEmpty)
+              const Text(
+                'No recent support/resistance rejection candidates. They never enter Ready or trigger alerts.',
+                style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+              )
+            else
+              for (final row in rows.take(12))
+                _srShadowCard(
+                  row['instrument_id'].toString(),
+                  row['candidate'] as Map<String, dynamic>,
+                  row['stats'] as Map<String, dynamic>,
+                ),
+            if (rows.length > 12)
+              Text(
+                'Plus ${rows.length - 12} more pairs',
+                style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _srShadowCard(
+    String symbol,
+    Map<String, dynamic> candidate,
+    Map<String, dynamic> stats,
+  ) {
+    final buy = candidate['action'] == 'BUY';
+    final color = buy ? const Color(0xFF3DD68C) : const Color(0xFFFF5D73);
+    final closed = stats['closed'] ?? 0;
+    final rate = stats['win_rate'] is num
+        ? '${((stats['win_rate'] as num) * 100).toStringAsFixed(1)}%'
+        : '—';
+    return Container(
+      margin: const EdgeInsets.only(top: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0A1A2A),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Wrap(
+        spacing: 9,
+        runSpacing: 3,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            '$symbol ${candidate['action']} · ${candidate['touches']} touches',
+            style: TextStyle(
+              color: color,
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+            ),
+          ),
+          Text(
+            'Entry ${pretty(candidate['entry'])}  SL ${pretty(candidate['stop'])}  TP ${pretty(candidate['tp1'])}',
+            style: const TextStyle(fontSize: 11),
+          ),
+          Text(
+            'RR ${pretty(candidate['rr1'])} · replay $rate / $closed',
+            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1545,7 +2267,11 @@ class _HomePageState extends State<HomePage> {
       children: [
         Text(
           'Trailing · revise SL / TP · ${rows.length}',
-          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, letterSpacing: -0.2),
+          style: const TextStyle(
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.2,
+          ),
         ),
         const SizedBox(height: 2),
         const Text(
@@ -1558,7 +2284,11 @@ class _HomePageState extends State<HomePage> {
             padding: EdgeInsets.all(10),
             child: Text(
               'No trailing updates right now. When a placed trade needs SL/TP revised, it appears here.',
-              style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.35),
+              style: TextStyle(
+                color: Color(0xFF8B98A5),
+                fontSize: 12,
+                height: 1.35,
+              ),
             ),
           )
         else
@@ -1570,22 +2300,222 @@ class _HomePageState extends State<HomePage> {
   Widget _heldPanel() {
     final held = _heldRows();
     if (held.isEmpty) return const SizedBox.shrink();
-    return ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      initiallyExpanded: _readyRows().isEmpty,
-      title: Text('Behind ready · ${held.length}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
-      subtitle: const Text(
-        'Setups with levels that are waiting on confirmation or held by accuracy gates — not placeable yet.',
-        style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
-      ),
+    final early = held
+        .where((row) => row['early_entry_available'] == true)
+        .toList();
+    final gated = held
+        .where((row) => row['early_entry_available'] != true)
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final row in held.take(24)) _heldCard(row),
+        if (early.isNotEmpty) _earlyEntryPanel(early),
+        if (gated.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            initiallyExpanded: _readyRows().isEmpty && early.isEmpty,
+            title: Text(
+              'Behind ready · ${gated.length}',
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+            ),
+            subtitle: const Text(
+              'Setups held by confirmation, price freshness, or accuracy gates.',
+              style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+            ),
+            children: [for (final row in gated.take(24)) _heldCard(row)],
+          ),
       ],
+    );
+  }
+
+  Widget _earlyEntryPanel(List<Map<String, dynamic>> rows) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF211A09),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFE6B35A), width: 1.6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'EARLY ENTRY WATCH · ${rows.length}',
+            style: const TextStyle(
+              color: Color(0xFFE6B35A),
+              fontWeight: FontWeight.w900,
+              fontSize: 16,
+            ),
+          ),
+          const SizedBox(height: 3),
+          const Text(
+            'Unconfirmed setups that already pass the desk’s sample, win-rate, risk, reward-to-risk, fresh-quote, and late-price checks. If you choose to start small, only add after this same setup appears in Ready. Early entries are not counted in the Ready win rate.',
+            style: TextStyle(
+              color: Color(0xFFC5CED6),
+              fontSize: 11,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 7),
+          for (final row in rows.take(12)) _earlyEntryCard(row),
+          if (rows.length > 12)
+            Text(
+              'Plus ${rows.length - 12} more candidates',
+              style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _earlyEntryCard(Map<String, dynamic> row) {
+    final side = row['early_entry_side']?.toString() ?? '—';
+    final earlyRow = {...row, 'action': side, 'early_entry': true};
+    final tone = side == 'BUY'
+        ? const Color(0xFF3DD68C)
+        : const Color(0xFFFF5D73);
+    final frameId = 'early:${_tradeId(earlyRow)}';
+    return _SignalFrame(
+      key: ValueKey(frameId),
+      signalId: frameId,
+      cue: _soundCue,
+      onFrame: _onSignalFrame,
+      child: Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0A1420),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: tone.withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 7,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '${row['instrument_id']}',
+                style: TextStyle(
+                  color: tone,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15,
+                ),
+              ),
+              StatusPill(label: side, tone: actionTone(side)),
+              const StatusPill(label: 'UNCONFIRMED', tone: 'wait'),
+              if (row['trust_label'] != null || row['trust_score'] != null)
+                StatusPill(
+                  label: trustPillLabel(row),
+                  tone: trustTone(row['trust_tone']),
+                ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            '${row['style_label'] ?? 'Desk'} · desk WR ${_winLabel(row)} · live ${pretty(row['price'])} · ${_appearedLabel(row)}',
+            style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+          ),
+          if (_deliveryLine(row).isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              _deliveryLine(row),
+              style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 10),
+            ),
+          ],
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 5,
+            runSpacing: 5,
+            children: [
+              _levelChip(
+                'Entry',
+                row['entry'],
+                const Color(0xFFD4A853),
+                row: earlyRow,
+                compact: true,
+              ),
+              _levelChip(
+                'SL',
+                row['stop'],
+                const Color(0xFFFF5D73),
+                entry: row['entry'],
+                action: side,
+                row: earlyRow,
+                compact: true,
+              ),
+              _levelChip(
+                'TP1',
+                row['tp1'],
+                const Color(0xFF3DD68C),
+                entry: row['entry'],
+                action: side,
+                row: earlyRow,
+                compact: true,
+              ),
+              _levelChip(
+                'TP2',
+                row['tp2'],
+                const Color(0xFF7DCEA0),
+                entry: row['entry'],
+                action: side,
+                row: earlyRow,
+                compact: true,
+              ),
+              _levelChip(
+                'TP3',
+                row['tp3'],
+                const Color(0xFF5DADE2),
+                entry: row['entry'],
+                action: side,
+                row: earlyRow,
+                compact: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: () => _copyTicket(earlyRow),
+              icon: const Icon(Icons.copy, size: 16),
+              label: Text('Copy $side starter levels'),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF8A6820),
+                foregroundColor: Colors.white,
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          ),
+          Text(
+            row['plan']?.toString() ?? 'Waiting for the desk confirmation.',
+            style: const TextStyle(
+              color: Color(0xFF8B98A5),
+              fontSize: 11,
+              height: 1.3,
+            ),
+          ),
+        ],
+      ),
+    ),
     );
   }
 
   Widget _heldCard(Map<String, dynamic> row) {
     final action = row['action']?.toString();
+    final explicitSide = row['early_entry_side']?.toString();
+    final entry = row['entry'];
+    final stop = row['stop'];
+    final side = explicitSide == 'BUY' || explicitSide == 'SELL'
+        ? explicitSide
+        : entry is num && stop is num && stop < entry
+        ? 'BUY'
+        : entry is num && stop is num
+        ? 'SELL'
+        : null;
     final gate = row['gate']?.toString();
     final detail = row['gate_detail']?.toString();
     final reason = gate != null
@@ -1607,13 +2537,25 @@ class _HomePageState extends State<HomePage> {
                   borderRadius: BorderRadius.circular(4),
                   child: Text(
                     '${row['instrument_id']}',
-                    style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFFD4A853)),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFD4A853),
+                    ),
                   ),
                 ),
-                StatusPill(label: actionLabel(action), tone: actionTone(action)),
+                if (side != null)
+                  StatusPill(label: '$side SETUP', tone: actionTone(side)),
+                StatusPill(
+                  label: actionLabel(action),
+                  tone: actionTone(action),
+                ),
                 if (row['trust_label'] != null || row['trust_score'] != null)
-                  StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
-                if (gate != null) StatusPill(label: 'GATE ${gate.toUpperCase()}', tone: 'wait'),
+                  StatusPill(
+                    label: trustPillLabel(row),
+                    tone: trustTone(row['trust_tone']),
+                  ),
+                if (gate != null)
+                  StatusPill(label: 'GATE ${gate.toUpperCase()}', tone: 'wait'),
               ],
             ),
             const SizedBox(height: 4),
@@ -1622,9 +2564,66 @@ class _HomePageState extends State<HomePage> {
               style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
             ),
             const SizedBox(height: 6),
-            Text(
-              'Entry ${_copyPrice(row['entry'])}   SL ${_copyPrice(row['stop'])}   TP1 ${_copyPrice(row['tp1'])}',
-              style: const TextStyle(fontSize: 13),
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                _levelChip(
+                  'Entry',
+                  row['entry'],
+                  const Color(0xFFD4A853),
+                  row: row,
+                  compact: true,
+                ),
+                _levelChip(
+                  'SL',
+                  row['stop'],
+                  const Color(0xFFFF5D73),
+                  entry: row['entry'],
+                  action: action,
+                  row: row,
+                  compact: true,
+                ),
+                _levelChip(
+                  'TP1',
+                  row['tp1'],
+                  const Color(0xFF3DD68C),
+                  entry: row['entry'],
+                  action: action,
+                  row: row,
+                  compact: true,
+                ),
+                _levelChip(
+                  'TP2',
+                  row['tp2'],
+                  const Color(0xFF7DCEA0),
+                  entry: row['entry'],
+                  action: action,
+                  row: row,
+                  compact: true,
+                ),
+                _levelChip(
+                  'TP3',
+                  row['tp3'],
+                  const Color(0xFF5DADE2),
+                  entry: row['entry'],
+                  action: action,
+                  row: row,
+                  compact: true,
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => _copyHeldLevels(row),
+                icon: const Icon(Icons.copy, size: 16),
+                label: const Text('Copy held reference levels'),
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
             ),
           ],
         ),
@@ -1639,14 +2638,21 @@ class _HomePageState extends State<HomePage> {
       final id = row['id']?.toString() ?? _tradeId(row);
       if (readyIds.contains(id)) return false;
       if (!_deskEnabled(row)) return false;
-      if (!_isHome && (row['style']?.toString() ?? 'liquidity') != widget.style) return false;
+      if (!_isHome && (row['style']?.toString() ?? 'liquidity') != widget.style)
+        return false;
       return true;
     }).toList();
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
       initiallyExpanded: false,
-      title: Text('Signal history · ${past.length}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18)),
-      subtitle: const Text('Old Exness-listed tickets stay here after they leave Ready. Delisted pairs are removed.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+      title: Text(
+        'Signal history · ${past.length}',
+        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+      ),
+      subtitle: const Text(
+        'Old Exness-listed tickets stay here after they leave Ready. Delisted pairs are removed.',
+        style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+      ),
       children: [
         Align(
           alignment: Alignment.centerLeft,
@@ -1656,7 +2662,11 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
         if (past.isEmpty)
-          const Panel(child: Text('No removed signals yet. Ready tickets are saved here when they expire, clear, or get placed.'))
+          const Panel(
+            child: Text(
+              'No removed signals yet. Ready tickets are saved here when they expire, clear, or get placed.',
+            ),
+          )
         else
           for (final row in past.take(40)) _historyCard(row),
       ],
@@ -1677,22 +2687,34 @@ class _HomePageState extends State<HomePage> {
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(actionLabel(action), style: const TextStyle(fontWeight: FontWeight.w700)),
+                Text(
+                  actionLabel(action),
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
                 InkWell(
                   onTap: () => _copySymbol(row['instrument_id']),
                   borderRadius: BorderRadius.circular(4),
                   child: Text(
                     '${row['instrument_id']}',
-                    style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFFD4A853)),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFD4A853),
+                    ),
                   ),
                 ),
-                StatusPill(label: actionLabel(action), tone: actionTone(action)),
+                StatusPill(
+                  label: actionLabel(action),
+                  tone: actionTone(action),
+                ),
                 StatusPill(
                   label: status.toUpperCase(),
                   tone: status == 'placed' ? 'live' : 'muted',
                 ),
                 if (row['trust_label'] != null || row['trust_score'] != null)
-                  StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
+                  StatusPill(
+                    label: trustPillLabel(row),
+                    tone: trustTone(row['trust_tone']),
+                  ),
               ],
             ),
             const SizedBox(height: 4),
@@ -1709,10 +2731,7 @@ class _HomePageState extends State<HomePage> {
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(
-                onPressed: () => _copyTicket({
-                  ...row,
-                  'stop': row['stop'],
-                }),
+                onPressed: () => _copyTicket({...row, 'stop': row['stop']}),
                 icon: const Icon(Icons.copy, size: 16),
                 label: const Text('Copy ticket'),
               ),
@@ -1723,36 +2742,56 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _details(Map<String, dynamic>? shown, Widget pairs, Widget tools, List<Widget> follow) {
+  Widget _details(
+    Map<String, dynamic>? shown,
+    Widget pairs,
+    Widget tools,
+    List<Widget> follow,
+  ) {
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
       title: const Text('Pairs and backtest tools'),
-      children: [
-        pairs,
-        const SizedBox(height: 12),
-        ...follow,
-        tools,
-      ],
+      children: [pairs, const SizedBox(height: 12), ...follow, tools],
     );
   }
 
   Widget _todoCard(Map<String, dynamic> row, {bool pad = true}) {
     final id = _tradeId(row);
     final status = _todoStatus[id] ?? 'open';
-    final selected = row['instrument_id']?.toString() == _selected && (row['style']?.toString() ?? widget.style) == widget.style;
+    final selected =
+        row['instrument_id']?.toString() == _selected &&
+        (row['style']?.toString() ?? widget.style) == widget.style;
     final action = row['action']?.toString();
     final isBuy = action == 'BUY';
     final isSell = action == 'SELL';
-    final actionColor = isBuy ? const Color(0xFF3DD68C) : isSell ? const Color(0xFFFF5D73) : const Color(0xFFE6B35A);
-    final sideLabel = isBuy ? 'BUY' : isSell ? 'SELL' : actionLabel(action);
+    final actionColor = isBuy
+        ? const Color(0xFF3DD68C)
+        : isSell
+        ? const Color(0xFFFF5D73)
+        : const Color(0xFFE6B35A);
+    final sideLabel = isBuy
+        ? 'BUY'
+        : isSell
+        ? 'SELL'
+        : actionLabel(action);
     final rr = row['rr1'];
     final symbol = row['instrument_id']?.toString() ?? '';
-    return Padding(
+    return _SignalFrame(
+      key: ValueKey(_tradeId(row)),
+      signalId: _tradeId(row),
+      cue: _soundCue,
+      onFrame: _onSignalFrame,
+      child: Padding(
       padding: EdgeInsets.only(bottom: pad ? 6 : 0),
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: selected ? const Color(0xFFD4A853) : actionColor.withValues(alpha: 0.85), width: selected ? 2 : 1.4),
+          border: Border.all(
+            color: selected
+                ? const Color(0xFFD4A853)
+                : actionColor.withValues(alpha: 0.85),
+            width: selected ? 2 : 1.4,
+          ),
           color: actionColor.withValues(alpha: 0.08),
         ),
         child: GestureDetector(
@@ -1763,31 +2802,56 @@ class _HomePageState extends State<HomePage> {
             children: [
               Material(
                 color: actionColor,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(8),
+                ),
                 child: InkWell(
                   onTap: () => _copySymbol(symbol, row: row),
-                  borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(8),
+                  ),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
                     child: Row(
                       children: [
                         Text(
                           sideLabel,
-                          style: const TextStyle(color: Color(0xFF061018), fontSize: 16, fontWeight: FontWeight.w900, letterSpacing: 0.6),
+                          style: const TextStyle(
+                            color: Color(0xFF061018),
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.6,
+                          ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             symbol,
-                            style: const TextStyle(color: Color(0xFF061018), fontSize: 18, fontWeight: FontWeight.w900, height: 1),
+                            style: const TextStyle(
+                              color: Color(0xFF061018),
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                              height: 1,
+                            ),
                           ),
                         ),
-                        Text(_rate(row['win_rate']), style: const TextStyle(color: Color(0xFF061018), fontSize: 15, fontWeight: FontWeight.w800)),
+                        Text(
+                          _rate(row['win_rate']),
+                          style: const TextStyle(
+                            color: Color(0xFF061018),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
                         const SizedBox(width: 8),
                         Text(
                           _timeLeftLabel(row),
                           style: TextStyle(
-                            color: (_timeLeft(row)?.inMinutes ?? 99) <= 5 ? const Color(0xFF5A1020) : const Color(0xFF061018).withValues(alpha: 0.8),
+                            color: (_timeLeft(row)?.inMinutes ?? 99) <= 5
+                                ? const Color(0xFF5A1020)
+                                : const Color(
+                                    0xFF061018,
+                                  ).withValues(alpha: 0.8),
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
                           ),
@@ -1807,15 +2871,44 @@ class _HomePageState extends State<HomePage> {
                       runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        if (_isMetalFocus(row)) const StatusPill(label: 'METALS', tone: 'live'),
-                        StatusPill(label: trustPillLabel(row), tone: trustTone(row['trust_tone'])),
+                        if (_isMetalFocus(row))
+                          const StatusPill(label: 'METALS', tone: 'live'),
+                        StatusPill(
+                          label: trustPillLabel(row),
+                          tone: trustTone(row['trust_tone']),
+                        ),
                         Text(
                           '${row['style_label'] ?? 'Liquidity'}${rr is num ? ' · RR ${rr.toStringAsFixed(2)}' : ''}',
-                          style: const TextStyle(color: Color(0xFFD4A853), fontWeight: FontWeight.w700, fontSize: 11),
+                          style: const TextStyle(
+                            color: Color(0xFFD4A853),
+                            fontWeight: FontWeight.w700,
+                            fontSize: 11,
+                          ),
                         ),
-                        Text(_appearedLabel(row), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
-                        if (row['style'] == 'liquidity' && row['heat_touches'] != null)
-                          Text(_touchLine(row['heat_touches']), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
+                        Text(
+                          _appearedLabel(row),
+                          style: const TextStyle(
+                            color: Color(0xFF8B98A5),
+                            fontSize: 11,
+                          ),
+                        ),
+                        if (_deliveryLine(row).isNotEmpty)
+                          Text(
+                            _deliveryLine(row),
+                            style: const TextStyle(
+                              color: Color(0xFF8B98A5),
+                              fontSize: 10,
+                            ),
+                          ),
+                        if (row['style'] == 'liquidity' &&
+                            row['heat_touches'] != null)
+                          Text(
+                            _touchLine(row['heat_touches']),
+                            style: const TextStyle(
+                              color: Color(0xFF8B98A5),
+                              fontSize: 11,
+                            ),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -1823,11 +2916,51 @@ class _HomePageState extends State<HomePage> {
                       spacing: 4,
                       runSpacing: 4,
                       children: [
-                        _levelChip('Entry', row['entry'], const Color(0xFFD4A853), row: row, compact: true),
-                        _levelChip('SL', status == 'open' ? row['original_stop'] ?? row['stop'] : row['stop'], const Color(0xFFFF5D73), entry: row['entry'], action: action, row: row, compact: true),
-                        _levelChip('TP1', row['tp1'], const Color(0xFF3DD68C), entry: row['entry'], action: action, row: row, compact: true),
-                        _levelChip('TP2', row['tp2'], const Color(0xFF7DCEA0), entry: row['entry'], action: action, row: row, compact: true),
-                        _levelChip('TP3', row['tp3'], const Color(0xFF5DADE2), entry: row['entry'], action: action, row: row, compact: true),
+                        _levelChip(
+                          'Entry',
+                          row['entry'],
+                          const Color(0xFFD4A853),
+                          row: row,
+                          compact: true,
+                        ),
+                        _levelChip(
+                          'SL',
+                          status == 'open'
+                              ? row['original_stop'] ?? row['stop']
+                              : row['stop'],
+                          const Color(0xFFFF5D73),
+                          entry: row['entry'],
+                          action: action,
+                          row: row,
+                          compact: true,
+                        ),
+                        _levelChip(
+                          'TP1',
+                          row['tp1'],
+                          const Color(0xFF3DD68C),
+                          entry: row['entry'],
+                          action: action,
+                          row: row,
+                          compact: true,
+                        ),
+                        _levelChip(
+                          'TP2',
+                          row['tp2'],
+                          const Color(0xFF7DCEA0),
+                          entry: row['entry'],
+                          action: action,
+                          row: row,
+                          compact: true,
+                        ),
+                        _levelChip(
+                          'TP3',
+                          row['tp3'],
+                          const Color(0xFF5DADE2),
+                          entry: row['entry'],
+                          action: action,
+                          row: row,
+                          compact: true,
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -1839,9 +2972,18 @@ class _HomePageState extends State<HomePage> {
                               onPressed: () => _copyTicket(row),
                               style: FilledButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 8,
+                                ),
                               ),
-                              child: Text('Copy $sideLabel', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                              child: Text(
+                                'Copy $sideLabel',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -1850,9 +2992,18 @@ class _HomePageState extends State<HomePage> {
                               onPressed: () => _setTodo(id, 'placed'),
                               style: FilledButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 8,
+                                ),
                               ),
-                              child: const Text('Placed', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                              child: const Text(
+                                'Placed',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
                             ),
                           ),
                           const SizedBox(width: 6),
@@ -1860,18 +3011,30 @@ class _HomePageState extends State<HomePage> {
                             onPressed: () => _openTrade(row),
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 8,
+                              ),
                             ),
-                            child: const Text('Chart', style: TextStyle(fontSize: 12)),
+                            child: const Text(
+                              'Chart',
+                              style: TextStyle(fontSize: 12),
+                            ),
                           ),
                           const SizedBox(width: 4),
                           OutlinedButton(
                             onPressed: () => _rejectTrade(id),
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 8,
+                              ),
                             ),
-                            child: const Text('Skip', style: TextStyle(fontSize: 12)),
+                            child: const Text(
+                              'Skip',
+                              style: TextStyle(fontSize: 12),
+                            ),
                           ),
                         ],
                       )
@@ -1883,12 +3046,18 @@ class _HomePageState extends State<HomePage> {
                               status == 'tp2'
                                   ? 'Stop at TP1 · aim TP3'
                                   : status == 'be' || status == 'tp1'
-                                      ? 'Stop at entry · aim TP2'
-                                      : 'Placed · waiting for trail',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF8B98A5)),
+                                  ? 'Stop at entry · aim TP2'
+                                  : 'Placed · waiting for trail',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFF8B98A5),
+                              ),
                             ),
                           ),
-                          TextButton(onPressed: () => _setTodo(id, 'open'), child: const Text('Clear')),
+                          TextButton(
+                            onPressed: () => _setTodo(id, 'open'),
+                            child: const Text('Clear'),
+                          ),
                         ],
                       ),
                   ],
@@ -1898,6 +3067,7 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ),
+    ),
     );
   }
 
@@ -1906,14 +3076,30 @@ class _HomePageState extends State<HomePage> {
     final stage = row['manage_stage']?.toString();
     final updateStop = row['manage_stop'] ?? row['stop'];
     final updateAim = row['manage_aim'] ?? row['tp2'];
-    final updateTitle = stage == 'aim_tp3' ? 'Revise SL to TP1 · next aim TP3' : 'Revise SL to break even · next aim TP2';
+    final updateTitle = stage == 'aim_tp3'
+        ? 'Revise SL to TP1 · next aim TP3'
+        : 'Revise SL to break even · next aim TP2';
     final action = row['action']?.toString();
     final isBuy = action == 'BUY';
     final isSell = action == 'SELL';
-    final actionColor = isBuy ? const Color(0xFF3DD68C) : isSell ? const Color(0xFFFF5D73) : const Color(0xFFE6B35A);
-    final sideLabel = isBuy ? 'BUY' : isSell ? 'SELL' : actionLabel(action);
+    final actionColor = isBuy
+        ? const Color(0xFF3DD68C)
+        : isSell
+        ? const Color(0xFFFF5D73)
+        : const Color(0xFFE6B35A);
+    final sideLabel = isBuy
+        ? 'BUY'
+        : isSell
+        ? 'SELL'
+        : actionLabel(action);
     final symbol = row['instrument_id']?.toString() ?? '';
-    return Padding(
+    final frameId = '${_tradeId(row)}:${row['manage_stage']}';
+    return _SignalFrame(
+      key: ValueKey(frameId),
+      signalId: frameId,
+      cue: _soundCue,
+      onFrame: _onSignalFrame,
+      child: Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: DecoratedBox(
         decoration: BoxDecoration(
@@ -1925,72 +3111,141 @@ class _HomePageState extends State<HomePage> {
           behavior: HitTestBehavior.opaque,
           onTap: () => _ackSignalSound(row),
           child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-              decoration: BoxDecoration(
-                color: actionColor.withValues(alpha: 0.2),
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(color: actionColor, borderRadius: BorderRadius.circular(6)),
-                    child: Text(sideLabel, style: const TextStyle(color: Color(0xFF061018), fontWeight: FontWeight.w900, fontSize: 13)),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                decoration: BoxDecoration(
+                  color: actionColor.withValues(alpha: 0.2),
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(8),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(symbol, style: TextStyle(color: actionColor, fontSize: 17, fontWeight: FontWeight.w900)),
-                  ),
-                  const StatusPill(label: 'TRAIL', tone: 'wait'),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(updateTitle, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${row['style_label'] ?? 'Desk'} · ${row['trail'] ?? 'Update stop and target in the broker.'}',
-                    style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11, height: 1.3),
-                  ),
-                  const SizedBox(height: 8),
-                  _copyButton('New SL', updateStop, const Color(0xFFFF5D73), entry: row['entry'], action: action, row: row),
-                  _copyButton('Next TP', updateAim, const Color(0xFF3DD68C), entry: row['entry'], action: action, row: row),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton(
-                          onPressed: () => _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'be'),
-                          style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
-                          child: const Text('SL / TP revised', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: actionColor,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        sideLabel,
+                        style: const TextStyle(
+                          color: Color(0xFF061018),
+                          fontWeight: FontWeight.w900,
+                          fontSize: 13,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      OutlinedButton(
-                        onPressed: () => _openTrade(row),
-                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
-                        child: const Text('Chart', style: TextStyle(fontSize: 12)),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        symbol,
+                        style: TextStyle(
+                          color: actionColor,
+                          fontSize: 17,
+                          fontWeight: FontWeight.w900,
+                        ),
                       ),
-                    ],
-                  ),
-                ],
+                    ),
+                    const StatusPill(label: 'TRAIL', tone: 'wait'),
+                  ],
+                ),
               ),
-            ),
-          ],
-        ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      updateTitle,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${row['style_label'] ?? 'Desk'} · ${row['trail'] ?? 'Update stop and target in the broker.'}',
+                      style: const TextStyle(
+                        color: Color(0xFF8B98A5),
+                        fontSize: 11,
+                        height: 1.3,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    _copyButton(
+                      'New SL',
+                      updateStop,
+                      const Color(0xFFFF5D73),
+                      entry: row['entry'],
+                      action: action,
+                      row: row,
+                    ),
+                    _copyButton(
+                      'Next TP',
+                      updateAim,
+                      const Color(0xFF3DD68C),
+                      entry: row['entry'],
+                      action: action,
+                      row: row,
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton(
+                            onPressed: () =>
+                                _setTodo(id, stage == 'aim_tp3' ? 'tp2' : 'be'),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            child: const Text(
+                              'SL / TP revised',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton(
+                          onPressed: () => _openTrade(row),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: const Text(
+                            'Chart',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
+    ),
     );
   }
 
-  Widget _levelChip(String name, Object? price, Color color, {Object? entry, String? action, Map<String, dynamic>? row, bool compact = false}) {
+  Widget _levelChip(
+    String name,
+    Object? price,
+    Color color, {
+    Object? entry,
+    String? action,
+    Map<String, dynamic>? row,
+    bool compact = false,
+  }) {
     final text = _copyPrice(price);
     final result = _resultLabel(price, entry, action);
     return InkWell(
@@ -1998,7 +3253,10 @@ class _HomePageState extends State<HomePage> {
       borderRadius: BorderRadius.circular(8),
       child: Container(
         constraints: BoxConstraints(minWidth: compact ? 72 : 96),
-        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10, vertical: compact ? 6 : 8),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 8 : 10,
+          vertical: compact ? 6 : 8,
+        ),
         decoration: BoxDecoration(
           color: const Color(0xFF07111F),
           borderRadius: BorderRadius.circular(8),
@@ -2007,13 +3265,29 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: compact ? 10 : 11, letterSpacing: 0.2)),
-            Text(text.isEmpty ? '—' : text, style: TextStyle(fontWeight: FontWeight.w900, fontSize: compact ? 13 : 15)),
+            Text(
+              name,
+              style: TextStyle(
+                color: color,
+                fontWeight: FontWeight.w800,
+                fontSize: compact ? 10 : 11,
+                letterSpacing: 0.2,
+              ),
+            ),
+            Text(
+              text.isEmpty ? '—' : text,
+              style: TextStyle(
+                fontWeight: FontWeight.w900,
+                fontSize: compact ? 13 : 15,
+              ),
+            ),
             if (!compact && result.isNotEmpty)
               Text(
                 result,
                 style: TextStyle(
-                  color: result.startsWith('Win') ? const Color(0xFF3DD68C) : color,
+                  color: result.startsWith('Win')
+                      ? const Color(0xFF3DD68C)
+                      : color,
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
                 ),
@@ -2024,29 +3298,60 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _copyButton(String name, Object? price, Color color, {Object? entry, String? action, Map<String, dynamic>? row}) {
+  Widget _copyButton(
+    String name,
+    Object? price,
+    Color color, {
+    Object? entry,
+    String? action,
+    Map<String, dynamic>? row,
+  }) {
     final text = _copyPrice(price);
     final result = _resultLabel(price, entry, action);
-    final resultColor = result.startsWith('Win') ? const Color(0xFF3DD68C) : const Color(0xFFFF5D73);
+    final resultColor = result.startsWith('Win')
+        ? const Color(0xFF3DD68C)
+        : const Color(0xFFFF5D73);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: SizedBox(
         width: double.infinity,
         child: OutlinedButton(
-          onPressed: text.isEmpty ? null : () => _copyLevel(name, price, row: row),
+          onPressed: text.isEmpty
+              ? null
+              : () => _copyLevel(name, price, row: row),
           style: OutlinedButton.styleFrom(
             alignment: Alignment.centerLeft,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           ),
           child: Row(
             children: [
-              SizedBox(width: 64, child: Text(name, style: TextStyle(color: color, fontWeight: FontWeight.w700))),
+              SizedBox(
+                width: 64,
+                child: Text(
+                  name,
+                  style: TextStyle(color: color, fontWeight: FontWeight.w700),
+                ),
+              ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(text.isEmpty ? '—' : text, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
-                    if (result.isNotEmpty) Text(result, style: TextStyle(color: resultColor, fontWeight: FontWeight.w700, fontSize: 13)),
+                    Text(
+                      text.isEmpty ? '—' : text,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (result.isNotEmpty)
+                      Text(
+                        result,
+                        style: TextStyle(
+                          color: resultColor,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -2067,15 +3372,22 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('No ready trade chart', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              Text(
+                'No ready trade chart',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+              ),
               SizedBox(height: 6),
-              Text('Entry, SL, and TP levels appear here only when the same valid trade is visible in Ready to place.'),
+              Text(
+                'Entry, SL, and TP levels appear here only when the same valid trade is visible in Ready to place.',
+              ),
             ],
           ),
         ),
       );
     }
-    final quote = (chart['quote'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+    final quote =
+        (chart['quote'] as Map?)?.cast<String, dynamic>() ??
+        const <String, dynamic>{};
     final symbol = chart['instrument_id']?.toString() ?? '';
     final vendor = quote['vendor_symbol']?.toString() ?? 'Yahoo Finance';
     final desk = chart['ticket_style']?.toString() ?? '';
@@ -2086,15 +3398,26 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('$symbol · $desk', style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text(
+              '$symbol · $desk',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
             Text(
               'Yahoo Finance $vendor public price — not the Exness quote',
               style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
             ),
             if (quote['note'] != null)
-              Text(quote['note'].toString(), style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11)),
+              Text(
+                quote['note'].toString(),
+                style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+              ),
             const SizedBox(height: 4),
-            Expanded(child: StrategyChart(key: ValueKey('$symbol-${chart['ticket_style']}-$_trail'), payload: chart)),
+            Expanded(
+              child: StrategyChart(
+                key: ValueKey('$symbol-${chart['ticket_style']}-$_trail'),
+                payload: chart,
+              ),
+            ),
           ],
         ),
       ),
@@ -2108,40 +3431,64 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _pairGrid(List<Map<String, dynamic>> rows, bool wide) {
-    const pin = ['XAUUSD', 'XAUUSD247', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'SOLUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USOIL', 'US30', 'USTEC', 'US500', 'XPDUSD', 'XCUUSD'];
+    const pin = [
+      'XAUUSD',
+      'XAUUSD247',
+      'XAGUSD',
+      'BTCUSD',
+      'ETHUSD',
+      'SOLUSD',
+      'EURUSD',
+      'GBPUSD',
+      'USDJPY',
+      'USOIL',
+      'US30',
+      'USTEC',
+      'US500',
+      'XPDUSD',
+      'XCUUSD',
+    ];
     final query = _pairQuery.trim().toUpperCase();
-    rows = [...rows].where((row) {
-      if (query.isEmpty) return true;
-      final id = row['instrument_id']?.toString().toUpperCase() ?? '';
-      return id.contains(query);
-    }).toList()
-      ..sort((a, b) {
-        int readyRank(Map<String, dynamic> row) {
-          final action = row['action']?.toString();
-          if (action == 'BUY' || action == 'SELL') return 0;
-          if (action == 'WAITING_FOR_CONFIRMATION') return 1;
-          return 2;
-        }
-        int quoteRank(Map<String, dynamic> row) {
-          final status = (row['quote_status'] ?? row['data_status'])?.toString();
-          if (status == 'live') return 0;
-          if (status == 'delayed') return 1;
-          if (status == 'stale') return 2;
-          return 3;
-        }
-        int place(Map<String, dynamic> row) {
-          final index = pin.indexOf(row['instrument_id']?.toString() ?? '');
-          return index < 0 ? pin.length : index;
-        }
-        final byReady = readyRank(a).compareTo(readyRank(b));
-        if (byReady != 0) return byReady;
-        final byQuote = quoteRank(a).compareTo(quoteRank(b));
-        if (byQuote != 0) return byQuote;
-        final byPin = place(a).compareTo(place(b));
-        if (byPin != 0) return byPin;
-        return (a['instrument_id']?.toString() ?? '').compareTo(b['instrument_id']?.toString() ?? '');
-      });
-    final ready = rows.where((row) => row['action'] == 'BUY' || row['action'] == 'SELL').length;
+    rows =
+        [...rows].where((row) {
+          if (query.isEmpty) return true;
+          final id = row['instrument_id']?.toString().toUpperCase() ?? '';
+          return id.contains(query);
+        }).toList()..sort((a, b) {
+          int readyRank(Map<String, dynamic> row) {
+            final action = row['action']?.toString();
+            if (action == 'BUY' || action == 'SELL') return 0;
+            if (action == 'WAITING_FOR_CONFIRMATION') return 1;
+            return 2;
+          }
+
+          int quoteRank(Map<String, dynamic> row) {
+            final status = (row['quote_status'] ?? row['data_status'])
+                ?.toString();
+            if (status == 'live') return 0;
+            if (status == 'delayed') return 1;
+            if (status == 'stale') return 2;
+            return 3;
+          }
+
+          int place(Map<String, dynamic> row) {
+            final index = pin.indexOf(row['instrument_id']?.toString() ?? '');
+            return index < 0 ? pin.length : index;
+          }
+
+          final byReady = readyRank(a).compareTo(readyRank(b));
+          if (byReady != 0) return byReady;
+          final byQuote = quoteRank(a).compareTo(quoteRank(b));
+          if (byQuote != 0) return byQuote;
+          final byPin = place(a).compareTo(place(b));
+          if (byPin != 0) return byPin;
+          return (a['instrument_id']?.toString() ?? '').compareTo(
+            b['instrument_id']?.toString() ?? '',
+          );
+        });
+    final ready = rows
+        .where((row) => row['action'] == 'BUY' || row['action'] == 'SELL')
+        .length;
     final gated = rows.where((row) => row['gate'] != null).length;
     final homeScope = _isHome;
     return Column(
@@ -2157,7 +3504,8 @@ class _HomePageState extends State<HomePage> {
         Text(
           homeScope
               ? 'Home lists ready tickets and manage updates across desks — not every watched pair. Open a desk to browse the full universe for that strategy.'
-              : (_board?['instruction']?.toString() ?? 'You place the trade. Nothing is sent to a broker.'),
+              : (_board?['instruction']?.toString() ??
+                    'You place the trade. Nothing is sent to a broker.'),
           style: const TextStyle(color: Color(0xFF8B98A5)),
         ),
         if (!homeScope && gated > 0) ...[
@@ -2172,7 +3520,9 @@ class _HomePageState extends State<HomePage> {
           onChanged: (value) => setState(() => _pairQuery = value),
           style: const TextStyle(fontSize: 13),
           decoration: InputDecoration(
-            hintText: homeScope ? 'Search ready tickets' : 'Search pairs (e.g. EUR, GOLD, SOL)',
+            hintText: homeScope
+                ? 'Search ready tickets'
+                : 'Search pairs (e.g. EUR, GOLD, SOL)',
             isDense: true,
             filled: true,
             fillColor: const Color(0xFF0A1A2A),
@@ -2189,7 +3539,13 @@ class _HomePageState extends State<HomePage> {
         ),
         const SizedBox(height: 8),
         if (rows.isEmpty)
-          Panel(child: Text(homeScope ? 'No ready or manage-update tickets match that search.' : 'No pairs match that search.'))
+          Panel(
+            child: Text(
+              homeScope
+                  ? 'No ready or manage-update tickets match that search.'
+                  : 'No pairs match that search.',
+            ),
+          )
         else
           Wrap(
             spacing: 8,
@@ -2201,37 +3557,58 @@ class _HomePageState extends State<HomePage> {
                   child: InkWell(
                     onTap: () => _choose(row['instrument_id'].toString()),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
                       decoration: BoxDecoration(
-                        color: row['instrument_id']?.toString() == _selected ? const Color(0xFF123A56) : const Color(0xFF0A1A2A),
+                        color: row['instrument_id']?.toString() == _selected
+                            ? const Color(0xFF123A56)
+                            : const Color(0xFF0A1A2A),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: row['action'] == 'BUY'
                               ? const Color(0xFF3DD68C)
                               : row['action'] == 'SELL'
-                                  ? const Color(0xFFFF5D73)
-                                  : row['gate'] != null
-                                      ? const Color(0xFFE6B84D)
-                                      : const Color(0xFF1B3A55),
+                              ? const Color(0xFFFF5D73)
+                              : row['gate'] != null
+                              ? const Color(0xFFE6B84D)
+                              : const Color(0xFF1B3A55),
                         ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('${row['instrument_id']}  ${actionLabel(row['action']?.toString())}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                          Text(
+                            '${row['instrument_id']}  ${actionLabel(row['action']?.toString())}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12,
+                            ),
+                          ),
                           Text(
                             pretty(row['price'] ?? row['entry']),
-                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15, letterSpacing: -0.2),
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 15,
+                              letterSpacing: -0.2,
+                            ),
                           ),
                           Text(
                             row['gate'] != null
                                 ? 'Gate ${row['gate']}: ${row['gate_detail'] ?? 'held back'}'
-                                : (row['action'] == 'BUY' || row['action'] == 'SELL')
-                                    ? 'SL ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}  TP1 ${_resultLabel(row['tp1'], row['entry'], row['action']?.toString())}'
-                                    : (row['quote_status'] ?? row['data_status'] ?? 'quote').toString(),
+                                : (row['action'] == 'BUY' ||
+                                      row['action'] == 'SELL')
+                                ? 'SL ${_resultLabel(row['stop'], row['entry'], row['action']?.toString())}  TP1 ${_resultLabel(row['tp1'], row['entry'], row['action']?.toString())}'
+                                : (row['quote_status'] ??
+                                          row['data_status'] ??
+                                          'quote')
+                                      .toString(),
                             style: TextStyle(
                               fontSize: 11,
-                              color: row['gate'] != null ? const Color(0xFFE6B84D) : const Color(0xFF8B98A5),
+                              color: row['gate'] != null
+                                  ? const Color(0xFFE6B84D)
+                                  : const Color(0xFF8B98A5),
                             ),
                           ),
                         ],
@@ -2246,7 +3623,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _tools(Map<String, dynamic>? shown) {
-    final metrics = (_backtest?['metrics'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final metrics =
+        (_backtest?['metrics'] as Map?)?.cast<String, dynamic>() ?? const {};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2254,9 +3632,14 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Move the stop after TP1', style: TextStyle(fontWeight: FontWeight.w700)),
+              const Text(
+                'Move the stop after TP1',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
               const SizedBox(height: 6),
-              const Text('Once TP1 is hit, the stop moves to entry. Once TP2 is hit, the stop moves to TP1, so the trade can still reach TP3.'),
+              const Text(
+                'Once TP1 is hit, the stop moves to entry. Once TP2 is hit, the stop moves to TP1, so the trade can still reach TP3.',
+              ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Trail the stop'),
@@ -2265,6 +3648,15 @@ class _HomePageState extends State<HomePage> {
                   setState(() => _trail = value);
                   _load(force: true);
                 },
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Support/resistance shadow mode'),
+                subtitle: const Text(
+                  'Show tight-stop support/resistance candidates and replay results. They stay out of Ready and alerts.',
+                ),
+                value: _srShadow,
+                onChanged: _setSrShadow,
               ),
               if (shown?['trail'] != null) Text(shown!['trail'].toString()),
             ],
@@ -2275,14 +3667,21 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Backtest ${_board?['style_label'] ?? ''} ${_selected ?? ''}', style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text(
+                'Backtest ${_board?['style_label'] ?? ''} ${_selected ?? ''}',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
               const SizedBox(height: 6),
-              Text(_trail
-                  ? 'The stop moves after TP1, then again after TP2. If one candle touches the stop and a target, it counts as a stop.'
-                  : 'The first target closes the trade. If one candle touches the stop and a target, it counts as a stop.'),
+              Text(
+                _trail
+                    ? 'The stop moves after TP1, then again after TP2. If one candle touches the stop and a target, it counts as a stop.'
+                    : 'The first target closes the trade. If one candle touches the stop and a target, it counts as a stop.',
+              ),
               const SizedBox(height: 10),
               FilledButton(
-                onPressed: _testing || _selected == null ? null : _backtestSelected,
+                onPressed: _testing || _selected == null
+                    ? null
+                    : _backtestSelected,
                 child: Text(_testing ? 'Running' : 'Backtest this symbol'),
               ),
               if (_backtestError != null) ...[
@@ -2292,14 +3691,29 @@ class _HomePageState extends State<HomePage> {
               if (_backtest != null) ...[
                 const SizedBox(height: 10),
                 Text('Data ${_backtest!['data_status']}'),
-                Text('Trades ${pretty(metrics['total_trades'])}    closed ${pretty(metrics['closed_trades'])}'),
-                Text('\$1,000 becomes ${pretty(metrics['account_end'])} after these trades'),
-                Text('Stops hit ${pretty(metrics['sl_hit'])}    targets hit ${pretty(metrics['tp_hit'])}'),
-                Text('TP1 ${pretty(metrics['tp1_hit'])}    TP2 ${pretty(metrics['tp2_hit'])}    TP3 ${pretty(metrics['tp3_hit'])}'),
-                Text('Win rate ${_rate(metrics['win_rate'])}    expectancy ${pretty(metrics['expectancy'])}'),
-                Text('Net ${pretty(metrics['net_profit'])}    max drawdown ${_rate(metrics['max_drawdown_fraction'])}'),
-                if (metrics['ratio_note'] != null) Text(metrics['ratio_note'].toString()),
-                for (final note in (_backtest!['assumptions'] as List? ?? const [])) Text(note.toString()),
+                Text(
+                  'Trades ${pretty(metrics['total_trades'])}    closed ${pretty(metrics['closed_trades'])}',
+                ),
+                Text(
+                  '\$1,000 becomes ${pretty(metrics['account_end'])} after these trades',
+                ),
+                Text(
+                  'Stops hit ${pretty(metrics['sl_hit'])}    targets hit ${pretty(metrics['tp_hit'])}',
+                ),
+                Text(
+                  'TP1 ${pretty(metrics['tp1_hit'])}    TP2 ${pretty(metrics['tp2_hit'])}    TP3 ${pretty(metrics['tp3_hit'])}',
+                ),
+                Text(
+                  'Win rate ${_rate(metrics['win_rate'])}    expectancy ${pretty(metrics['expectancy'])}',
+                ),
+                Text(
+                  'Net ${pretty(metrics['net_profit'])}    max drawdown ${_rate(metrics['max_drawdown_fraction'])}',
+                ),
+                if (metrics['ratio_note'] != null)
+                  Text(metrics['ratio_note'].toString()),
+                for (final note
+                    in (_backtest!['assumptions'] as List? ?? const []))
+                  Text(note.toString()),
               ],
             ],
           ),
@@ -2309,18 +3723,46 @@ class _HomePageState extends State<HomePage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('Alerts', style: TextStyle(fontWeight: FontWeight.w700)),
+              const Text(
+                'Alerts',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
               const SizedBox(height: 6),
               Text(
                 _alertPermission == 'granted'
-                    ? 'Background watch is on. Ready trades fire a long siren in this tab and a sticky desktop notice, and keep nagging until you place or reject them. Tap once anywhere if the browser muted audio.'
-                    : 'Allow alerts once, then tap the page so the browser unlocks sound. Ready trades fire a long siren and a sticky desktop notice.',
+                    ? 'Background watch is on. The long siren plays after the Ready card is on screen. Early Entry uses a short beep. Both keep going until you place, skip, or the ticket expires.'
+                    : 'Allow alerts once, then tap the page so the browser unlocks sound. The siren waits until its card is visible.',
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _audioState == 'running'
+                    ? 'Sound is unlocked.'
+                    : 'Sound is blocked until you tap or click the page once.',
+                style: TextStyle(
+                  color: _audioState == 'running'
+                      ? const Color(0xFF3DD68C)
+                      : const Color(0xFFE6B35A),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
               const SizedBox(height: 6),
               Text(
                 _alertWatchNote(),
                 style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
               ),
+              if (_latencyLog.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Signal timing',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                ),
+                for (final line in _latencyLog)
+                  Text(
+                    line,
+                    style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+                  ),
+              ],
               const SizedBox(height: 6),
               const Text(
                 'Big moves alone are not enough — a desk still needs its pattern, next-bar hold, live quote, and accuracy gates. Keep LiquidityPro open (or installed) with Always-on watch, or the browser cannot check every few seconds after you quit.',
@@ -2328,13 +3770,18 @@ class _HomePageState extends State<HomePage> {
               ),
               const SizedBox(height: 10),
               if (_alertPermission != 'granted')
-                FilledButton(onPressed: _enableAlerts, child: const Text('Allow alerts')),
+                FilledButton(
+                  onPressed: _enableAlerts,
+                  child: const Text('Allow alerts'),
+                ),
             ],
           ),
         ),
         if (shown != null) ...[
           const SizedBox(height: 12),
-          Text('Last ${pretty(shown['price'])}  ${shown['vendor_symbol'] ?? ''}  ${shown['data_status'] ?? ''}'),
+          Text(
+            'Last ${pretty(shown['price'])}  ${shown['vendor_symbol'] ?? ''}  ${shown['data_status'] ?? ''}',
+          ),
           const SizedBox(height: 4),
           const Text('You place the order. Nothing is sent to a broker.'),
         ],
@@ -2347,5 +3794,73 @@ class _HomePageState extends State<HomePage> {
     final percent = value.abs() <= 1 ? value * 100 : value.toDouble();
     return '${percent.toStringAsFixed(0)}%';
   }
+}
 
+class _PendingAlert {
+  const _PendingAlert({
+    required this.sound,
+    required this.title,
+    required this.body,
+    required this.tag,
+    required this.row,
+  });
+
+  final String sound;
+  final String title;
+  final String body;
+  final String tag;
+  final Map<String, dynamic> row;
+}
+
+/// Reports after the card has been included in a rendered frame.
+class _SignalFrame extends StatefulWidget {
+  const _SignalFrame({
+    super.key,
+    required this.signalId,
+    required this.cue,
+    required this.onFrame,
+    required this.child,
+  });
+
+  final String signalId;
+  final int cue;
+  final ValueChanged<String> onFrame;
+  final Widget child;
+
+  @override
+  State<_SignalFrame> createState() => _SignalFrameState();
+}
+
+class _SignalFrameState extends State<_SignalFrame> {
+  int _armedCue = -1;
+  String? _armedId;
+
+  @override
+  void initState() {
+    super.initState();
+    _arm();
+  }
+
+  @override
+  void didUpdateWidget(_SignalFrame oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.cue != widget.cue || oldWidget.signalId != widget.signalId) {
+      _arm();
+    }
+  }
+
+  void _arm() {
+    final cue = widget.cue;
+    final id = widget.signalId;
+    if (_armedCue == cue && _armedId == id) return;
+    _armedCue = cue;
+    _armedId = id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.cue != cue || widget.signalId != id) return;
+      widget.onFrame(id);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

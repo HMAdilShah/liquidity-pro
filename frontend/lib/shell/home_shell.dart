@@ -28,7 +28,6 @@ class _HomeShellState extends State<HomeShell> {
     'swing': true,
     'breakout': true,
     'trendline': true,
-    'sr': true,
     'position': true,
   };
   bool _weekendSession = true;
@@ -54,7 +53,6 @@ class _HomeShellState extends State<HomeShell> {
     ('swing', 'Swing trades', 'Pullback to the trend swing'),
     ('breakout', 'Breakout', 'Compression then displacement'),
     ('trendline', 'Trendline', 'Touch and reclaim with high win rate'),
-    ('sr', 'Support / resistance', 'Turn at the level, tight stop'),
     ('position', 'Position trades', '3–6 month EMA20 hold'),
   ];
 
@@ -214,29 +212,40 @@ class _HomeShellState extends State<HomeShell> {
     if (!rail) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-        child: Column(
-        children: [
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: tiles.map((tile) => SizedBox(width: (MediaQuery.sizeOf(context).width - 36) / 2, child: tile)).toList(),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 4,
-            runSpacing: 0,
+        child: Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: EdgeInsets.zero,
+            initiallyExpanded: false,
+            title: const Text('Desks & settings', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
             children: [
-              for (final desk in _strategyDesks)
-                SizedBox(width: (MediaQuery.sizeOf(context).width - 36) / 2, child: _deskSwitch(desk.$1, desk.$2, compact: true)),
+              Column(
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: tiles.map((tile) => SizedBox(width: (MediaQuery.sizeOf(context).width - 36) / 2, child: tile)).toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 0,
+                    children: [
+                      for (final desk in _strategyDesks)
+                        SizedBox(width: (MediaQuery.sizeOf(context).width - 36) / 2, child: _deskSwitch(desk.$1, desk.$2, compact: true)),
+                    ],
+                  ),
+                  _weekendSwitch(compact: true),
+                  _chartSwitch(compact: true),
+                  _alwaysOnSwitch(compact: true),
+                  _soundPicker(),
+                  if (kIsWeb) _appDownloads(),
+                ],
+              ),
             ],
           ),
-          _weekendSwitch(compact: true),
-          _chartSwitch(compact: true),
-          _alwaysOnSwitch(compact: true),
-          _soundPicker(),
-          if (kIsWeb) _appDownloads(),
-        ],
-      ),
+        ),
       );
     }
     return Container(

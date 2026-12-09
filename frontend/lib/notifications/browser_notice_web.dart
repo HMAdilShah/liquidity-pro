@@ -13,10 +13,13 @@ extension type LiquidityAlerts._(JSObject _) implements JSObject {
   external void ping();
   external void configure(JSString enabled, JSBoolean weekendSession, [JSString? sound]);
   external void dismiss(JSString ids);
-  external void sound(JSString name);
+  external void sound(JSString name, JSString signalId);
   external void stopSound();
   external void notify(JSString title, JSString body, JSString tag);
   external void setDismissHandler(JSFunction? fn);
+  external void setSignalHandler(JSFunction? fn);
+  external void publishBoard(JSString payload);
+  external JSString audioState();
   external JSAny? get _watchStatus;
 }
 
@@ -55,8 +58,25 @@ void syncAlertDismissals(Set<String> ids) {
   liquidityAlerts?.dismiss(ids.join(',').toJS);
 }
 
-void playReadySound([String name = 'siren']) {
-  liquidityAlerts?.sound(name.toJS);
+void playReadySound([String name = 'siren', String signalId = '']) {
+  liquidityAlerts?.sound(name.toJS, signalId.toJS);
+}
+
+String browserAudioState() {
+  final bridge = liquidityAlerts;
+  if (bridge == null) return 'missing';
+  return bridge.audioState().toDart;
+}
+
+void listenWorkerSignals(void Function(List<String> ids, String sound) handler) {
+  liquidityAlerts?.setSignalHandler(((JSString ids, JSString sound) {
+    final parsed = ids.toDart.split(',').where((id) => id.isNotEmpty).toList();
+    handler(parsed, sound.toDart);
+  }).toJS);
+}
+
+void publishWatchBoard(String payload) {
+  liquidityAlerts?.publishBoard(payload.toJS);
 }
 
 void stopReadySound() {

@@ -272,9 +272,13 @@ class AlertsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return RemoteView(
-      future: api.getJson('/api/alerts'),
+      future: api.getJson('/api/observer?style=all&trail=1'),
       builder: (data) {
-        final alerts = (data['alerts'] as List?) ?? const [];
+        final alerts = ((data['rows'] as List?) ?? const []).where((row) =>
+            row is Map &&
+            (row['action'] == 'BUY' || row['action'] == 'SELL') &&
+            row['order_valid'] == true &&
+            row['fresh'] == true).toList();
         if (alerts.isEmpty) {
           return const Panel(child: Text('No alerts. A qualified signal creates one in-app alert and does not repeat it for the same setup.'));
         }

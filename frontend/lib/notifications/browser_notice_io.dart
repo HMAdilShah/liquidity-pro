@@ -10,7 +10,13 @@ void configureReadyAlerts(Set<String> enabled, bool weekendSession, [String soun
 
 void syncAlertDismissals(Set<String> ids) {}
 
-void playReadySound([String name = 'siren']) {}
+void playReadySound([String name = 'siren', String signalId = '']) {}
+
+String browserAudioState() => 'unsupported';
+
+void listenWorkerSignals(void Function(List<String> ids, String sound) handler) {}
+
+void publishWatchBoard(String payload) {}
 
 void stopReadySound() {}
 

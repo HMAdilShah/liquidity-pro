@@ -1,0 +1,13 @@
+---
+description: Push finished LiquidityPro work to GitHub
+alwaysApply: true
+---
+
+# Push the latest code to GitHub
+
+When a change in this project is finished, commit it and push it. Update both repositories:
+
+- `HMAdilShah/liquidity-pro` receives the full project.
+- `HMAdilShah/liquidity-pro-webapp` receives the contents of `site/`, which is the published web app.
+
+Do not commit `.env`, `.env.local`, `.vercel/`, credentials, or other secrets. Do not force-push. If the user says to keep a change local, do not push that change.

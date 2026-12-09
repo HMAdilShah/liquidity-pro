@@ -2,9 +2,8 @@ function listed(vendor, name) {
   return { vendor, note: `Exness lists ${name}. Entry, stop, and targets are shifted onto the latest TradingView price so they match that chart. Candle history is the public feed, not the Exness quote.` };
 }
 
-// Allowlist only: core Exness Market Watch symbols (Yahoo is the public price mirror).
-// Keep this conservative — region/account availability varies. No exotics/altcoins that
-// often fail to appear in Market Watch (USDNOK, ADAUSD, TRXUSD, etc.).
+// Published Exness instruments supported by this board (Yahoo is the public price mirror).
+// Platform, account, and region availability still varies; see the source note on each row.
 const FEEDS = {
   XAUUSD: listed("GC=F", "XAUUSD gold. Levels are shifted from COMEX gold onto a live spot print so they sit nearer TradingView XAUUSD than the futures quote."),
   XAUUSD247: {
@@ -63,18 +62,55 @@ const FEEDS = {
   STOXX50: listed("^STOXX50E", "STOXX50"),
 };
 
+// Exness publishes 8 major (including DXY), 22 minor, and 66 exotic FX instruments.
+// Keep these in the catalog even when the public candle mirror has no data: those rows
+// report unavailable and cannot emit a ready ticket until both history and a fresh quote exist.
+const EXNESS_FX_CATALOG = `AUDDKK AUDMXN AUDNOK AUDPLN AUDSEK AUDSGD AUDZAR CADMXN CADNOK CADPLN CHFDKK CHFMXN CHFNOK CHFPLN CHFSEK CHFSGD CHFZAR DKKJPY DKKPLN DKKSGD DKKZAR EURDKK EURMXN EURNOK EURPLN EURSEK EURSGD EURZAR GBPDKK GBPILS GBPMXN GBPNOK GBPPLN GBPSEK GBPSGD GBPZAR HKDJPY MXNJPY NOKDKK NOKJPY NOKSEK NZDDKK NZDMXN NZDNOK NZDPLN NZDSEK NZDSGD NZDZAR PLNDKK PLNJPY PLNSEK SEKDKK SEKJPY SGDHKD SGDJPY USDCNH USDDKK USDHKD USDILS USDMXN USDNOK USDPLN USDSEK USDSGD USDTHB USDZAR ZARJPY DXY`.split(" ");
+for (const id of EXNESS_FX_CATALOG) {
+  if (Object.hasOwn(FEEDS, id)) continue;
+  FEEDS[id] = listed(id === "DXY" ? "DX-Y.NYB" : `${id}=X`, `${id}${id === "DXY" ? " US Dollar Index" : " forex pair"}`);
+}
+
 // Gold + silver are the desk priority: scanned first, refreshed faster, ranked ahead
 // of equal-trust tickets. Accuracy gates stay the same for every symbol.
 const METAL_FOCUS_IDS = ["XAUUSD", "XAUUSD247", "XAGUSD"];
 
 const PIN_IDS = [
   ...METAL_FOCUS_IDS,
+  // Pull liquid FX forward so a late exotic or CFD request cannot hold up the
+  // currencies most likely to produce a timely ticket.
+  "EURUSD",
+  "GBPUSD",
+  "GBPCHF",
+  "USDJPY",
+  "AUDUSD",
+  "NZDUSD",
+  "USDCHF",
+  "USDCAD",
+  "AUDCAD",
+  "AUDCHF",
+  "AUDJPY",
+  "AUDNZD",
+  "CADCHF",
+  "CADJPY",
+  "CHFJPY",
+  "EURAUD",
+  "EURCAD",
+  "EURCHF",
+  "EURGBP",
+  "EURJPY",
+  "EURNZD",
+  "GBPAUD",
+  "GBPCAD",
+  "GBPJPY",
+  "GBPNZD",
+  "HKDJPY",
+  "NZDCAD",
+  "NZDCHF",
+  "NZDJPY",
   "BTCUSD",
   "ETHUSD",
   "SOLUSD",
-  "EURUSD",
-  "GBPUSD",
-  "USDJPY",
   "USOIL",
   "US30",
   "USTEC",
@@ -105,7 +141,7 @@ const HEADERS = { "cache-control": "no-store" };
 const RATE_BUCKETS = new Map();
 const RATE_LIMITS = {
   // Desk polls ~8s; heavy Yahoo fan-out is gated by cache, budget, scan lock, and queue caps.
-  heavy: { limit: 10, windowMs: 60_000 }, // shared by style=all + alerts + scanner
+  heavy: { limit: 12, windowMs: 60_000 }, // shared by style=all + alerts + scanner
   alerts: { limit: 24, windowMs: 60_000 },
   observer_all: { limit: 16, windowMs: 60_000 },
   observer: { limit: 30, windowMs: 60_000 },
@@ -121,7 +157,7 @@ const RESPONSE_CACHE = new Map();
 const RESPONSE_TTL_MS = {
   orderBoard: 5_000,
   board: 8_000,
-  alerts: 4_000,
+  alerts: 10_000,
   alertBoard: 5_000,
   dashboard: 10_000,
   scanner: 10_000,
@@ -138,13 +174,45 @@ const yahooPayloadInflight = new Map();
 
 // Only one full-universe scan (all symbols) at a time — prevents alert/home/scanner stampedes.
 let scanTail = Promise.resolve();
-function withScanLock(fn) {
-  const run = scanTail.then(fn, fn);
-  scanTail = run.then(
+let priorityTail = Promise.resolve();
+let preferPriority = false;
+let dailyCursor = 0;
+const M15_MS = 15 * 60 * 1000;
+const PRIORITY_WINDOW_MS = 120_000;
+
+function inPriorityWindow(now = Date.now()) {
+  // First two minutes after each 15-minute close: refresh the pairs that can
+  // still be placed, and do not let the rest of the catalog hold them.
+  return now % M15_MS < PRIORITY_WINDOW_MS;
+}
+
+function isPrioritySymbol(id) {
+  return isMetalFocus(id) || PIN_IDS.includes(id);
+}
+
+function barBucketStale(cached, bucketSeconds) {
+  const bars = cached?.value?.bars;
+  if (!Array.isArray(bars) || !bars.length) return true;
+  const stamp = Date.parse(bars[bars.length - 1].time);
+  if (!Number.isFinite(stamp)) return true;
+  const bucketMs = bucketSeconds * 1000;
+  return Math.floor(stamp / bucketMs) < Math.floor(Date.now() / bucketMs);
+}
+
+function withLock(tailName, fn) {
+  const current = tailName === "priority" ? priorityTail : scanTail;
+  const run = current.then(fn, fn);
+  const next = run.then(
     () => undefined,
     () => undefined,
   );
+  if (tailName === "priority") priorityTail = next;
+  else scanTail = next;
   return run;
+}
+
+function withScanLock(fn) {
+  return withLock("full", fn);
 }
 
 function yahooBudgetRemaining() {
@@ -261,6 +329,61 @@ function isCompleteBoard(value) {
   return phase === "m15" || phase === "complete";
 }
 
+function refreshCachedRowQuote(row, cachedAt, now = Date.now()) {
+  if (!row || typeof row !== "object") return row;
+  if (row.order_valid) {
+    const style = deskStyle(row.style);
+    const availableAt = signalAvailableAt(row, style);
+    if (Number.isFinite(availableAt) && now - availableAt > readyDeliveryToleranceMs(style)) {
+      const delayMinutes = Math.floor((now - availableAt) / 60_000);
+      return {
+        ...row,
+        action: "WAITING_FOR_CONFIRMATION",
+        order_valid: false,
+        held_by_gate: true,
+        gate: "late",
+        gate_detail: `signal reached the board ${delayMinutes}m after confirmation`,
+        plan: "This setup is hidden because it reached the board too late to place safely.",
+      };
+    }
+  }
+  const age = Number(row.age_seconds);
+  if (!Number.isFinite(age)) return row;
+  const checkedAt = Date.parse(row.quote_checked_at) || cachedAt;
+  const currentAge = Math.max(age, age + Math.max(0, (now - checkedAt) / 1000));
+  if (!row.order_valid) return { ...row, age_seconds: currentAge };
+  if (currentAge <= (row.style === "position" ? 10 * 60 * 60 : 90)) return { ...row, age_seconds: currentAge };
+  return {
+    ...row,
+    action: "WAITING_FOR_CONFIRMATION",
+    fresh: false,
+    order_valid: false,
+    held_by_gate: true,
+    gate: "quote",
+    gate_detail: `public quote is ${Math.floor(currentAge)}s old`,
+    plan: "This setup is hidden because its public quote is too old to place a timely order.",
+    age_seconds: currentAge,
+  };
+}
+
+function refreshCachedBoardQuotes(board, cachedAt) {
+  if (!board || typeof board !== "object") return board;
+  const now = Date.now();
+  const refreshRows = (rows) => Array.isArray(rows) ? rows.map((row) => refreshCachedRowQuote(row, cachedAt, now)) : rows;
+  const next = { ...board };
+  for (const key of ["rows", "trades", "ready", "quotes"]) {
+    if (Array.isArray(board[key])) next[key] = refreshRows(board[key]);
+  }
+  if (Array.isArray(next.ready)) {
+    next.ready = next.ready.filter((row) => row && row.order_valid && row.fresh && (row.action === "BUY" || row.action === "SELL"));
+    next.qualified = next.ready.length;
+    next.follow = next.ready[0] ? { ...next.ready[0], headline: `Follow ${next.ready[0].action} ${next.ready[0].instrument_id}` } : null;
+  }
+  if (board.follow) next.follow = refreshCachedRowQuote(board.follow, cachedAt, now);
+  if (next.follow && (!next.follow.order_valid || !next.follow.fresh)) next.follow = null;
+  return next;
+}
+
 function scanPhaseRank(value) {
   const phase = value && value.scan_phase;
   if (phase === "complete") return 4;
@@ -277,12 +400,12 @@ async function cachedResponse(key, ttlMs, builder) {
   if (hit && hit.value) {
     const snap = await hit.value;
     const complete = isCompleteBoard(snap);
-    if (complete && now - hit.at < ttlMs) return snap;
-    if (complete && hit.pending) return snap;
+    if (complete && now - hit.at < ttlMs) return refreshCachedBoardQuotes(snap, hit.at);
+    if (complete && hit.pending) return refreshCachedBoardQuotes(snap, hit.at);
     // Serve a finished board immediately; refresh in the background so polls stay sharp.
     if (complete && now - hit.at < RESPONSE_STALE_MS) {
       refreshResponse(key, builder);
-      return snap;
+      return refreshCachedBoardQuotes(snap, hit.at);
     }
     // A gold-only partial must not stick for the stale window while FX is still scanning.
     if (hit.pending) return hit.pending;
@@ -302,9 +425,8 @@ async function cachedResponse(key, ttlMs, builder) {
   return pending;
 }
 
-// Home/style=all: do not answer with the metals-only slice. Wait until the wider
-// M15 universe is scored (daily position scoring can still finish afterward).
-async function awaitBoardOrPartial(key, ttlMs, builder, { waitPartialMs = 28_000, minRank = 3 } = {}) {
+// Home/style=all can paint its first useful metals board while the wider universe scans.
+async function awaitBoardOrPartial(key, ttlMs, builder, { waitPartialMs = 8_000, minRank = 1 } = {}) {
   const pending = cachedResponse(key, ttlMs, builder);
   const deadline = Date.now() + waitPartialMs;
   let best = null;
@@ -375,11 +497,13 @@ function takeRate(route, request) {
 
 function staleFromCache(cacheKey, request, reason = "rate_limit_stale") {
   if (!cacheKey) return null;
-  const cached = cachedOrNull(cacheKey);
+  const cached = RESPONSE_CACHE.get(cacheKey);
   if (!cached) return null;
-  return Promise.resolve(cached).then((body) =>
+  const bodyPromise = cached.value || cached.pending;
+  if (!bodyPromise) return null;
+  return Promise.resolve(bodyPromise).then((body) =>
     json(
-      { ...body, detail: undefined, cache: reason, orders_sent: false },
+      { ...refreshCachedBoardQuotes(body, cached.at), detail: undefined, cache: reason, orders_sent: false },
       200,
       request,
     ),
@@ -425,9 +549,14 @@ async function serveBoard(route, request, cacheKey, ttlMs, builder, { heavy = fa
     } catch (_) {
       snap = null;
     }
-    // Never keep serving a metals-only slice as if the whole watchlist were quiet.
-    if (snap && isCompleteBoard(snap)) {
-      return json(await cachedResponse(cacheKey, ttlMs, builder), 200, request);
+    // A board that already contains a scanned phase is returned immediately.
+    // Waiting here was holding Ready cards behind the next chart download.
+    if (snap && scanPhaseRank(snap) >= 1) {
+      // Complete boards refresh on their normal TTL. A priority board stays
+      // up for 20s so the candle-close pass is not downloaded again every poll.
+      const holdMs = isCompleteBoard(snap) ? ttlMs : 20_000;
+      if (now - hit.at >= holdMs && !hit.pending) void cachedResponse(cacheKey, ttlMs, builder);
+      return json(refreshCachedBoardQuotes(snap, hit.at), 200, request);
     }
   }
   if (hit && hit.pending && !heavy) {
@@ -439,8 +568,11 @@ async function serveBoard(route, request, cacheKey, ttlMs, builder, { heavy = fa
     gate = (async () => {
       const limited = heavy ? await rateLimitedHeavy(route, request, cacheKey) : await rateLimited(route, request, cacheKey);
       if (limited) return limited;
+      // Metals (rank 1) return as soon as they publish. Home polls again for the rest.
+      // Ready gates are unchanged — this only shortens how long the HTTP call waits.
+      const partialOptions = route === "observer_all" ? { waitPartialMs: 4_500, minRank: 1 } : undefined;
       const body = heavy
-        ? await awaitBoardOrPartial(cacheKey, ttlMs, builder)
+        ? await awaitBoardOrPartial(cacheKey, ttlMs, builder, partialOptions)
         : await cachedResponse(cacheKey, ttlMs, builder);
       return json(body, 200, request);
     })().finally(() => {
@@ -449,7 +581,8 @@ async function serveBoard(route, request, cacheKey, ttlMs, builder, { heavy = fa
     coldBuilders.set(cacheKey, gate);
   } else if (heavy) {
     // Another caller already started the cold build — take a partial as soon as it lands.
-    const body = await awaitBoardOrPartial(cacheKey, ttlMs, builder);
+    const partialOptions = route === "observer_all" ? { waitPartialMs: 4_500, minRank: 1 } : undefined;
+    const body = await awaitBoardOrPartial(cacheKey, ttlMs, builder, partialOptions);
     return json(body, 200, request);
   }
   // Clone so every waiter can read the body safely.
@@ -476,12 +609,13 @@ export async function handle(request) {
   try {
     if (api[0] === "health") return json({ status: "ok", service: "liquiditypro", automated_execution: false, orders_sent: false }, 200, request);
     const trail = url.searchParams.get("trail") !== "0";
+    const shadow = url.searchParams.get("shadow") === "1";
     const requested = url.searchParams.get("style");
     if (request.method !== "GET" && request.method !== "HEAD" && !(request.method === "POST" && api[0] === "backtests")) {
       return json({ detail: "Method not allowed", orders_sent: false }, 405, request);
     }
     if (requested === "all" && api[0] === "observer" && !api[1]) {
-      return serveBoard("observer_all", request, `orderBoard:${trail}`, RESPONSE_TTL_MS.orderBoard, () => orderBoard(trail), { heavy: true });
+      return serveBoard("observer_all", request, `orderBoard:${trail}${shadow ? ":shadow" : ""}`, RESPONSE_TTL_MS.orderBoard, () => orderBoard(trail, shadow), { heavy: true });
     }
     const style = deskStyle(requested);
     if (api[0] === "dashboard") {
@@ -497,7 +631,7 @@ export async function handle(request) {
       return json(await chart(decodeURIComponent(api[1]), url.searchParams.get("timeframe") || "M15", trail, style), 200, request);
     }
     if (api[0] === "observer") {
-      return serveBoard("observer", request, `board:${style}:${trail}`, RESPONSE_TTL_MS.board, () => board(trail, style));
+      return serveBoard("observer", request, `board:${style}:${trail}${shadow ? ":shadow" : ""}`, RESPONSE_TTL_MS.board, () => board(trail, style, shadow));
     }
     if (api[0] === "charts" && api[1]) {
       const limited = await rateLimited("charts", request);
@@ -520,7 +654,10 @@ export async function handle(request) {
 }
 
 function json(body, status = 200, request = null) {
-  return new Response(JSON.stringify(body), {
+  const payload = body && typeof body === "object" && !Array.isArray(body)
+    ? { ...body, server_sent_at: new Date().toISOString() }
+    : body;
+  return new Response(JSON.stringify(payload), {
     status,
     headers: {
       "content-type": "application/json",
@@ -537,12 +674,12 @@ function isWeekend() {
 }
 
 function deskStyle(value) {
-  return value === "price" || value === "swing" || value === "position" || value === "breakout" || value === "trendline" || value === "sr"
+  return value === "price" || value === "swing" || value === "position" || value === "breakout" || value === "trendline"
     ? value
     : "liquidity";
 }
 
-const DESK_STYLES = ["liquidity", "price", "swing", "breakout", "trendline", "sr", "position"];
+const DESK_STYLES = ["liquidity", "price", "swing", "breakout", "trendline", "position"];
 
 const DESK = {
   liquidity: {
@@ -564,10 +701,6 @@ const DESK = {
   trendline: {
     label: "Trendline",
     instruction: "You place every trade. This desk fits a rising or falling swing trendline, then waits for a touch and a reclaim close in the trend direction. It is gated for a high win rate. Nothing is sent to a broker.",
-  },
-  sr: {
-    label: "Support / resistance",
-    instruction: "You place every trade. This desk buys a turn off support and sells a turn off resistance. One clean rejection is enough — it does not wait for two or three touches. The stop is tight, just beyond the level. Nothing is sent to a broker.",
   },
   position: {
     label: "Position trades",
@@ -618,14 +751,6 @@ const DESK_TRUST = {
     deep_closed: 365,
     note: "Still weaker expectancy — do not treat this desk’s % as settled.",
   },
-  sr: {
-    score: 58,
-    label: "Tight stop",
-    tone: "solid",
-    deep_win_rate: null,
-    deep_closed: 0,
-    note: "Support and resistance with a tight stop. The score on a card is this symbol's closed samples, not a fixed backtest.",
-  },
   breakout: {
     score: 38,
     label: "Unsettled",
@@ -659,6 +784,17 @@ function readyHorizonMs(style) {
   return isPosition(style) ? 3 * 24 * 60 * 60 * 1000 : 75 * 60 * 1000;
 }
 
+function readyDeliveryToleranceMs(style) {
+  // A closed M15 setup is useful only when it reaches the board promptly. Position
+  // setups run on daily candles, so allow one hour for the daily feed to settle.
+  return isPosition(style) ? 60 * 60 * 1000 : 5 * 60 * 1000;
+}
+
+function signalAvailableAt(row, style = deskStyle(row && row.style)) {
+  const setupMs = Date.parse((row && (row.setup_time || row.candle_time)) || "");
+  return Number.isFinite(setupMs) ? setupMs + candleCloseOffsetMs(style) : NaN;
+}
+
 // How many closed bars after confirmation a live ticket may still count as ready.
 function liveReadyBars(style) {
   return isPosition(style) ? 2 : 8;
@@ -678,15 +814,15 @@ function poolConcurrency() {
   return YAHOO_MAX_INFLIGHT;
 }
 
-async function board(trail = true, style = "liquidity") {
+async function board(trail = true, style = "liquidity", shadow = false) {
   // Single-desk boards must not wait behind Home's style=all scan lock — that was
   // starving the Home liquidity fallback and showing "Prices are not loading".
-  return boardLocked(trail, style);
+  return boardLocked(trail, style, shadow);
 }
 
-async function boardLocked(trail = true, style = "liquidity") {
+async function boardLocked(trail = true, style = "liquidity", shadow = false) {
   const ids = feedIds();
-  const rows = (await mapPool(ids, poolConcurrency(), (id) => rowFor(id, trail, style))).filter(Boolean);
+  const rows = (await mapPool(ids, poolConcurrency(), (id) => rowFor(id, trail, style, shadow))).filter(Boolean);
   const pinRank = (id) => {
     const index = PIN_IDS.indexOf(id);
     return index === -1 ? PIN_IDS.length : index;
@@ -804,7 +940,7 @@ async function buildAlertBoard(trail = true) {
 
 function scoreAlertItem(item, trail, trades) {
   if (!item || !Array.isArray(item.bars)) return;
-  for (const style of ["liquidity", "price", "swing", "breakout", "trendline", "sr"]) {
+  for (const style of ["liquidity", "price", "swing", "breakout", "trendline"]) {
     try {
       const row = rowFromLoaded(item.id, item, trail, style);
       delete row.moves;
@@ -852,10 +988,16 @@ function alertsFromRows(rows) {
   const notices = [];
   for (const row of rows || []) {
     const style = deskStyle(row.style);
-    const setup = Date.parse(row.setup_time || row.candle_time || "");
-    const tooLate = Number.isFinite(setup) && Date.now() - (setup + candleCloseOffsetMs(style)) > readyHorizonMs(style);
+    const signalAge = Date.now() - signalAvailableAt(row, style);
+    const tooLate = Number.isFinite(signalAge)
+      && (signalAge > readyDeliveryToleranceMs(style) || signalAge > readyHorizonMs(style));
     const manageUpdate = row.manage_stage === "aim_be" || row.manage_stage === "aim_tp3";
-    const readySignal = (row.action === "BUY" || row.action === "SELL") && row.fresh && row.order_valid && !tooLate;
+    const quoteCheckedAt = Date.parse(row.quote_checked_at || "") || Date.now();
+    const quoteAge = Number.isFinite(Number(row.age_seconds))
+      ? Number(row.age_seconds) + Math.max(0, (Date.now() - quoteCheckedAt) / 1000)
+      : Infinity;
+    const maxAlertQuoteAge = style === "position" ? 10 * 60 * 60 : 90;
+    const readySignal = (row.action === "BUY" || row.action === "SELL") && row.fresh && row.order_valid && quoteAge <= maxAlertQuoteAge && !tooLate;
     if (!readySignal && !(manageUpdate && (row.action === "BUY" || row.action === "SELL") && row.entry != null && row.stop != null)) continue;
     const trust = deskTrust(style);
     const baseId = `${style}:${row.instrument_id}:${row.action}:${row.setup_time || row.candle_time || row.entry}`;
@@ -888,6 +1030,9 @@ function alertsFromRows(rows) {
       trust_note: row.trust_note ?? trust.trust_note,
       deep_win_rate: row.deep_win_rate ?? trust.deep_win_rate,
       deep_closed: row.deep_closed ?? trust.deep_closed,
+      // Keep the complete board row with the alert so the web client can render
+      // the exact ticket that triggered the background sound.
+      ticket: row,
     });
   }
   notices.sort(compareTradeRows);
@@ -904,8 +1049,36 @@ function alertsPayload(rows, source, trail = true) {
   };
 }
 
-async function orderBoard(trail = true) {
-  return withScanLock(() => orderBoardLocked(trail));
+async function orderBoard(trail = true, shadow = false) {
+  // Candle-close window uses its own lock so a long catalog scan cannot
+  // delay gold, silver, and the pinned pairs.
+  if (inPriorityWindow()) {
+    preferPriority = true;
+    return withLock("priority", () => orderBoardLocked(trail, shadow, { priorityOnly: true }));
+  }
+  preferPriority = false;
+  return withScanLock(() => orderBoardLocked(trail, shadow, { priorityOnly: false }));
+}
+
+function carryRows(priorBoard, priorAt, trades, quotes, { skipIds = new Set(), style = null } = {}) {
+  // Use the board from before this scan. Partials published mid-scan must not
+  // replace tickets for symbols that have not been refreshed yet.
+  if (!priorBoard) return;
+  const seen = new Set(trades.map((row) => `${row.style}:${row.instrument_id}:${row.action}:${row.setup_time || ""}`));
+  for (const row of priorBoard.rows || []) {
+    if (!row || skipIds.has(row.instrument_id)) continue;
+    if (style && row.style !== style) continue;
+    const id = `${row.style}:${row.instrument_id}:${row.action}:${row.setup_time || ""}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    trades.push(refreshCachedRowQuote(row, priorAt));
+  }
+  if (style) return;
+  const quoteSeen = new Set(quotes.map((row) => row.instrument_id));
+  for (const row of priorBoard.quotes || []) {
+    if (!row || skipIds.has(row.instrument_id) || quoteSeen.has(row.instrument_id)) continue;
+    quotes.push(refreshCachedRowQuote(row, priorAt));
+  }
 }
 
 function priceOnlyQuote(id, loaded) {
@@ -935,13 +1108,18 @@ function priceOnlyQuote(id, loaded) {
   };
 }
 
-function scoreLoadedItems(loaded, trail, buckets, trades, gateRows, quotes) {
+function scoreLoadedItems(loaded, trail, buckets, trades, gateRows, quotes, shadow = false) {
   for (const item of loaded) {
     if (!item || !Array.isArray(item.bars) || !item.bars.length) continue;
+    const shadowResult = shadow ? supportResistanceShadow(item.bars) : null;
     for (const style of DESK_STYLES) {
       if (isPosition(style)) continue;
       try {
         const row = rowFromLoaded(item.id, item, trail, style);
+        if (style === "liquidity" && shadowResult) {
+          row.sr_shadow = shadowResult.candidate;
+          row.sr_shadow_stats = shadowResult.stats;
+        }
         foldScore(buckets[style], row);
         const moves = row.moves;
         delete row.moves;
@@ -974,7 +1152,19 @@ async function priorPositionScore(trail) {
   }
 }
 
-async function orderBoardLocked(trail = true) {
+async function orderBoardLocked(trail = true, shadow = false, { priorityOnly = false } = {}) {
+  const boardKey = `orderBoard:${trail}${shadow ? ":shadow" : ""}`;
+  let priorBoard = null;
+  let priorAt = Date.now();
+  const existingBoard = RESPONSE_CACHE.get(boardKey);
+  if (existingBoard && existingBoard.value) {
+    priorAt = existingBoard.at || priorAt;
+    try {
+      priorBoard = await existingBoard.value;
+    } catch (_) {
+      priorBoard = null;
+    }
+  }
   const ids = feedIds();
   const metals = METAL_FOCUS_IDS.filter((id) => Object.hasOwn(FEEDS, id));
   const pin = PIN_IDS.filter((id) => Object.hasOwn(FEEDS, id) && !metals.includes(id));
@@ -1016,9 +1206,9 @@ async function orderBoardLocked(trail = true) {
     position: emptyScore(),
   }, metalBootstrapMeta, quotes.slice());
   metalBootstrap.strategies = (metalBootstrap.strategies || []).map((row) => ({ ...row, pending: true }));
-  publishPartial(`orderBoard:${trail}`, metalBootstrap);
+  publishPartial(boardKey, metalBootstrap);
   await sleep(0);
-  scoreLoadedItems(metalLoaded, trail, buckets, trades, gateRows, quotes);
+  scoreLoadedItems(metalLoaded, trail, buckets, trades, gateRows, quotes, shadow);
 
   let positionEarly = emptyScore();
   let positionPending = true;
@@ -1058,52 +1248,86 @@ async function orderBoardLocked(trail = true) {
   } else {
     metalsBoard.strategies = (metalsBoard.strategies || []).map((row) => (row.style === "position" ? { ...row, pending: true } : row));
   }
-  publishPartial(`orderBoard:${trail}`, metalsBoard);
+  publishPartial(boardKey, metalsBoard);
   publishPartial(`alertBoard:${trail}`, { rows: metalsBoard.rows, trail, weekend: metalsBoard.weekend, alert_fast: true });
   publishPartial(`alerts:${trail}`, alertsPayload(metalsBoard.rows, "orderBoard_metals", trail));
   await sleep(0);
 
-  // Phase 1: remaining pin symbols.
-  const pinLoaded = (await mapPool(pin, poolConcurrency(), async (id) => {
-    const source = await load(id);
-    return { id, ...source };
-  })).filter(Boolean);
-  for (const item of pinLoaded) {
-    if (!item) continue;
-    quotes.push(priceOnlyQuote(item.id, item));
-  }
-  scoreLoadedItems(pinLoaded, trail, buckets, trades, gateRows, quotes);
-  const earlyMeta = {
-    ...scanMeta(ids.length, [...metalLoaded, ...pinLoaded].map((item) => ({ instrument_id: item.id, data_status: item.status, quote_status: item.status, fresh: item.status === "live" || item.status === "delayed" })).concat(gateRows)),
-    gated_count: gateRows.length,
-    position_pending: positionPending,
-    scan_phase: "pins",
-    metal_focus: METAL_FOCUS_IDS.slice(),
-  };
-  const early = finishOrderBoard(trail, trades.slice(), {
-    liquidity: buckets.liquidity,
-    price: buckets.price,
-    swing: buckets.swing,
-    breakout: buckets.breakout,
-    trendline: buckets.trendline,
-    position: positionEarly,
-  }, earlyMeta, quotes.slice());
-  if (positionEarly._prior) {
-    early.strategies = (early.strategies || []).map((row) => (row.style === "position" ? { ...positionEarly._prior } : row));
-  } else {
-    early.strategies = (early.strategies || []).map((row) => (row.style === "position" ? { ...row, pending: true } : row));
-  }
-  publishPartial(`orderBoard:${trail}`, early);
-  publishPartial(`alertBoard:${trail}`, { rows: early.rows, trail, weekend: early.weekend, alert_fast: true });
-  publishPartial(`alerts:${trail}`, alertsPayload(early.rows, "orderBoard_partial", trail));
-  await sleep(0);
+  // Phase 1: publish high-priority FX in small groups. A slow pair must not hold
+  // the first Ready tickets until the entire pin list has finished downloading.
+  const pinLoaded = [];
+  for (let offset = 0; offset < pin.length; offset += poolConcurrency()) {
+    const batch = pin.slice(offset, offset + poolConcurrency());
+    const batchLoaded = (await mapPool(batch, poolConcurrency(), async (id) => {
+      const source = await load(id);
+      return { id, ...source };
+    })).filter(Boolean);
+    for (const item of batchLoaded) quotes.push(priceOnlyQuote(item.id, item));
+    pinLoaded.push(...batchLoaded);
+    scoreLoadedItems(batchLoaded, trail, buckets, trades, gateRows, quotes, shadow);
 
-  // Phase 2: remaining Exness symbols.
+    const earlyMeta = {
+      ...scanMeta(ids.length, [...metalLoaded, ...pinLoaded].map((item) => ({ instrument_id: item.id, data_status: item.status, quote_status: item.status, fresh: item.status === "live" || item.status === "delayed" })).concat(gateRows)),
+      gated_count: gateRows.length,
+      position_pending: positionPending,
+      scan_phase: "pins",
+      metal_focus: METAL_FOCUS_IDS.slice(),
+    };
+    const early = finishOrderBoard(trail, trades.slice(), {
+      liquidity: buckets.liquidity,
+      price: buckets.price,
+      swing: buckets.swing,
+      breakout: buckets.breakout,
+      trendline: buckets.trendline,
+      position: positionEarly,
+    }, earlyMeta, quotes.slice());
+    if (positionEarly._prior) {
+      early.strategies = (early.strategies || []).map((row) => (row.style === "position" ? { ...positionEarly._prior } : row));
+    } else {
+      early.strategies = (early.strategies || []).map((row) => (row.style === "position" ? { ...row, pending: true } : row));
+    }
+    publishPartial(boardKey, early);
+    publishPartial(`alertBoard:${trail}`, { rows: early.rows, trail, weekend: early.weekend, alert_fast: true });
+    publishPartial(`alerts:${trail}`, alertsPayload(early.rows, "orderBoard_partial", trail));
+    await sleep(0);
+    // A candle-close refresh that started mid-list stops here so Yahoo stays free.
+    if (!priorityOnly && (preferPriority || inPriorityWindow())) break;
+  }
+
+  const refreshedIds = new Set([...metals, ...pinLoaded.map((item) => item.id)]);
+  if (priorityOnly || preferPriority || inPriorityWindow()) {
+    carryRows(priorBoard, priorAt, trades, quotes, { skipIds: refreshedIds });
+    carryRows(priorBoard, priorAt, trades, quotes, { style: "position" });
+    const priorityMeta = {
+      ...scanMeta(ids.length, [...metalLoaded, ...pinLoaded].map((item) => ({ instrument_id: item.id, data_status: item.status, quote_status: item.status, fresh: item.status === "live" || item.status === "delayed" })).concat(gateRows)),
+      gated_count: gateRows.length,
+      position_pending: positionPending,
+      scan_phase: "priority",
+      metal_focus: METAL_FOCUS_IDS.slice(),
+    };
+    const priorityBoard = finishOrderBoard(trail, trades.slice(), {
+      liquidity: buckets.liquidity,
+      price: buckets.price,
+      swing: buckets.swing,
+      breakout: buckets.breakout,
+      trendline: buckets.trendline,
+      position: positionEarly,
+    }, priorityMeta, quotes.slice());
+    if (positionEarly._prior) {
+      priorityBoard.strategies = (priorityBoard.strategies || []).map((row) => (row.style === "position" ? { ...positionEarly._prior } : row));
+    }
+    publishPartial(boardKey, priorityBoard);
+    publishPartial(`alertBoard:${trail}`, { rows: priorityBoard.rows, trail, weekend: priorityBoard.weekend, alert_fast: true });
+    publishPartial(`alerts:${trail}`, alertsPayload(priorityBoard.rows, "orderBoard_priority", trail));
+    return priorityBoard;
+  }
+
+  // Phase 2: remaining Exness symbols. The candle-close path has already returned.
   const restLoaded = (await mapPool(rest, poolConcurrency(), async (id) => {
     const source = await load(id);
     return { id, ...source };
   })).filter(Boolean);
-  scoreLoadedItems(restLoaded, trail, buckets, trades, gateRows, quotes);
+  scoreLoadedItems(restLoaded, trail, buckets, trades, gateRows, quotes, shadow);
   const loaded = [...metalLoaded, ...pinLoaded, ...restLoaded];
 
   const midMeta = {
@@ -1125,22 +1349,40 @@ async function orderBoardLocked(trail = true) {
   } else {
     mid.strategies = (mid.strategies || []).map((row) => (row.style === "position" ? { ...row, pending: true } : row));
   }
-  publishPartial(`orderBoard:${trail}`, mid);
+  publishPartial(boardKey, mid);
   publishPartial(`alertBoard:${trail}`, { rows: mid.rows, trail, weekend: mid.weekend, alert_fast: true });
   publishPartial(`alerts:${trail}`, alertsPayload(mid.rows, "orderBoard_m15", trail));
 
-  // Daily bars: one-at-a-time for Position desk track records.
+  // M15 Ready is already published. Daily Position bars update a few symbols
+  // per pass so they cannot hold the next 15-minute signal.
+  if (inPriorityWindow() || preferPriority) {
+    carryRows(priorBoard, priorAt, trades, quotes, { style: "position" });
+    const kept = finishOrderBoard(trail, trades, buckets, { ...midMeta, scan_phase: "m15" }, quotes);
+    kept.strategies = mid.strategies;
+    publishPartial(boardKey, kept);
+    return kept;
+  }
   const dailyIds = loaded.map((item) => item.id);
-  const dailyLoaded = (await mapPool(dailyIds, 1, async (id) => {
+  const batchSize = 6;
+  const slice = [];
+  if (dailyIds.length) {
+    const start = dailyCursor % dailyIds.length;
+    for (let index = 0; index < batchSize && index < dailyIds.length; index += 1) {
+      slice.push(dailyIds[(start + index) % dailyIds.length]);
+    }
+    dailyCursor = (start + slice.length) % dailyIds.length;
+  }
+  carryRows(priorBoard, priorAt, trades, quotes, { style: "position", skipIds: new Set(slice) });
+  const dailyLoaded = (await mapPool(slice, 1, async (id) => {
     const source = await loadDaily(id);
     return { id, ...source };
   })).filter(Boolean);
   const dailyById = new Map(dailyLoaded.map((item) => [item.id, item]));
-  for (const item of loaded) {
+  for (const id of slice) {
     try {
-      const source = dailyById.get(item.id) || item;
+      const source = dailyById.get(id);
       if (!source || !Array.isArray(source.bars)) continue;
-      const row = rowFromLoaded(item.id, source, trail, "position");
+      const row = rowFromLoaded(id, source, trail, "position");
       foldScore(buckets.position, row);
       delete row.moves;
       if (row.gate) gateRows.push(row);
@@ -1278,7 +1520,7 @@ function watchPulseFromWarm(trail = true) {
   // even when nothing clears ready gates (e.g. BTC moved but desks are waiting).
   const majors = ["XAUUSD", "XAGUSD", "XAUUSD247", "BTCUSD", "ETHUSD", "EURUSD", "GBPUSD", "USDJPY", "US30", "USTEC", "SOLUSD"]
     .filter((id) => Object.hasOwn(FEEDS, id));
-  const styles = ["liquidity", "price", "swing", "breakout", "trendline", "sr"];
+  const styles = ["liquidity", "price", "swing", "breakout", "trendline"];
   const pulse = [];
   for (const id of majors) {
     const hit = cache.get(id);
@@ -1410,12 +1652,34 @@ async function chart(id, timeframe, trail = true, style = "liquidity") {
 }
 
 function quoteIsFreshEnough(loaded, style) {
-  const maxAge = isPosition(style) ? 10 * 60 * 60 : 90 * 60;
-  if (loaded.status === "live" || loaded.status === "delayed" || loaded.status === "stale") {
-    if (loaded.ageSeconds == null) return loaded.status !== "stale";
-    return loaded.ageSeconds <= maxAge;
+  if (isPosition(style)) {
+    const maxAge = 10 * 60 * 60;
+    if (loaded.ageSeconds == null) return loaded.status === "live" || loaded.status === "delayed";
+    return (loaded.status === "live" || loaded.status === "delayed") && loaded.ageSeconds <= maxAge;
   }
-  return false;
+  // A quote that is several minutes old can make a confirmed M15 setup look
+  // placeable after price has already reached its target. Do not ready it.
+  return loaded.status === "live" && loaded.ageSeconds != null && loaded.ageSeconds <= 90;
+}
+
+function lateEntryReason(decision, price) {
+  if (price == null || price === "") return null;
+  if (decision.entry == null || decision.stop == null || decision.tp1 == null) return null;
+  const entry = Number(decision.entry);
+  const stop = Number(decision.stop);
+  const target = Number(decision.tp1);
+  const live = Number(price);
+  if (![entry, stop, target, live].every(Number.isFinite) || entry === stop || entry === target) return null;
+  const long = decision.action === "BUY";
+  if ((long && live <= stop) || (!long && live >= stop)) return "The latest public quote has already reached the stop level.";
+  if ((long && live >= target) || (!long && live <= target)) return "The latest public quote has already reached TP1. This setup is too late to place.";
+  const risk = Math.abs(entry - stop);
+  const reward = Math.abs(target - entry);
+  const favorable = long ? live - entry : entry - live;
+  const adverse = long ? entry - live : live - entry;
+  if (favorable >= reward * 0.25) return "Price has already covered 25% of the move to TP1. This setup is too late to place.";
+  if (adverse >= risk * 0.25) return "Price has moved more than 0.25R against the listed entry. This setup is no longer placeable.";
+  return null;
 }
 
 function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
@@ -1428,6 +1692,7 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
   delete record.moves;
   let planText = quoteOk ? decision.plan : `The public price is not fresh enough for a ready entry. ${decision.plan}`;
   let orderValid = Boolean(decision.order_valid) && quoteOk && (action === "BUY" || action === "SELL");
+  const lateReason = isPosition(style) ? null : lateEntryReason(decision, loaded.price);
   let gate = null;
   let gateDetail = null;
   // Accuracy gates stay, but floors are eased so desks are not silent for hours.
@@ -1456,7 +1721,13 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     expectancyAvg = count ? sum / count : null;
   }
   const profitFactor = grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : null;
-  if (orderValid && !quoteOk) {
+  if (orderValid && lateReason) {
+    orderValid = false;
+    gate = "late";
+    gateDetail = "price moved beyond the entry window";
+    action = "WAITING_FOR_CONFIRMATION";
+    planText = lateReason;
+  } else if (orderValid && !quoteOk) {
     orderValid = false;
     gate = "quote";
     gateDetail = `${loaded.status || "unavailable"}${loaded.ageSeconds != null ? ` · ${loaded.ageSeconds}s` : ""}`;
@@ -1524,6 +1795,53 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     action = "WAITING_FOR_CONFIRMATION";
     planText = `A ${DESK[style]?.label || style} setup exists, but TP1 hit rate on this symbol is too low, so it is not listed as ready.`;
   }
+  // A separate, non-alerting starter candidate may appear before the final
+  // confirmation, but it must already pass the same sample, WR, risk, RR,
+  // expectancy, quote, and late-entry checks as a Ready ticket.
+  let earlyEntrySide = null;
+  let earlyEntryAvailable = false;
+  if (
+    style !== "position"
+    && decision.action === "WAITING_FOR_CONFIRMATION"
+    && !orderValid
+    && gate == null
+    && quoteOk
+    && loaded.ageSeconds != null
+    && loaded.ageSeconds <= 90
+    && decision.projected !== true
+    && [decision.entry, decision.stop, decision.tp1].every((value) => value != null && Number.isFinite(Number(value)))
+    && Number(decision.entry) !== Number(decision.stop)
+  ) {
+    earlyEntrySide = Number(decision.entry) > Number(decision.stop) ? "BUY" : "SELL";
+    const earlyDecision = { ...decision, action: earlyEntrySide };
+    const setupMs = Date.parse(decision.setup_time || "");
+    const dataMs = Date.parse(decision.data_timestamp || "");
+    const availableAt = signalAvailableAt({ setup_time: decision.setup_time }, style);
+    const delayMs = Date.now() - availableAt;
+    const ageBars = Number.isFinite(setupMs) && Number.isFinite(dataMs)
+      ? (dataMs - setupMs) / (15 * 60 * 1000)
+      : Infinity;
+    const earlyLateReason = lateEntryReason(earlyDecision, loaded.price);
+    earlyEntryAvailable = record.closed >= minClosed
+      && record.win_rate != null
+      && record.win_rate >= minWinRate
+      && (recentRate == null || recentRate >= Math.max(0.40, minWinRate - 0.12))
+      && decision.rr1 != null
+      && Number.isFinite(decision.rr1)
+      && decision.rr1 >= minRr
+      && decision.risk_percent != null
+      && Number.isFinite(decision.risk_percent)
+      && decision.risk_percent <= maxRisk
+      && (record.closed < matureClosed || expectancyAvg == null || expectancyAvg > minExpectancy)
+      && (record.closed < matureClosed || profitFactor == null || !Number.isFinite(profitFactor) || profitFactor >= 1.1)
+      && Number.isFinite(delayMs)
+      && delayMs <= readyDeliveryToleranceMs(style)
+      && delayMs >= -15 * 60 * 1000
+      && ageBars >= -0.5
+      && ageBars <= 1.5
+      && earlyLateReason == null;
+    if (!earlyEntryAvailable) earlyEntrySide = null;
+  }
   if (orderValid && decision.setup_time && decision.data_timestamp) {
     const setupMs = Date.parse(decision.setup_time);
     const dataMs = Date.parse(decision.data_timestamp);
@@ -1537,6 +1855,19 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
         action = "WAITING_FOR_CONFIRMATION";
         planText = `A ${DESK[style]?.label || style} setup exists, but the confirmation is no longer fresh enough for a ready ticket.`;
       }
+    }
+  }
+  // Treat the close of the confirmation candle as the first placeable moment.
+  // A late full-universe scan must not turn an old setup into a new Ready ticket.
+  if (orderValid && decision.setup_time) {
+    const availableAt = signalAvailableAt({ setup_time: decision.setup_time }, style);
+    const delayMs = Date.now() - availableAt;
+    if (Number.isFinite(delayMs) && delayMs > readyDeliveryToleranceMs(style)) {
+      orderValid = false;
+      gate = "late";
+      gateDetail = `signal reached the board ${Math.floor(delayMs / 60_000)}m after confirmation`;
+      action = "WAITING_FOR_CONFIRMATION";
+      planText = "This setup is hidden because it reached the board too late to place safely.";
     }
   }
   // Wall-clock ready horizon (Home / SW): drop place tickets after ~40m so expired cards cannot linger.
@@ -1569,6 +1900,10 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     candle_pkt: decision.signal_pkt,
     candle_label: decision.signal_label,
     setup_time: decision.setup_time,
+    signal_available_at: (() => {
+      const availableAt = signalAvailableAt({ setup_time: decision.setup_time }, style);
+      return Number.isFinite(availableAt) ? new Date(availableAt).toISOString() : null;
+    })(),
     signal_pkt: decision.signal_pkt,
     signal_label: decision.signal_label,
     heat: decision.heat ?? null,
@@ -1578,6 +1913,7 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     quote_status: loaded.status,
     vendor_symbol: loaded.vendor || FEEDS[id].vendor,
     age_seconds: loaded.ageSeconds,
+    quote_checked_at: new Date().toISOString(),
     note: FEEDS[id].note,
     fresh,
     metal_focus: isMetalFocus(id),
@@ -1592,6 +1928,8 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
     held_by_gate: Boolean(gate),
     gate,
     gate_detail: gateDetail,
+    early_entry_available: earlyEntryAvailable,
+    early_entry_side: earlyEntryAvailable ? earlyEntrySide : null,
     manage_stage: decision.manage_stage || "none",
     manage_stop: decision.manage_stop ?? decision.stop,
     manage_aim: decision.manage_aim ?? decision.tp1,
@@ -1604,9 +1942,15 @@ function rowFromLoaded(id, loaded, trail = true, style = "liquidity") {
   };
 }
 
-async function rowFor(id, trail = true, style = "liquidity") {
+async function rowFor(id, trail = true, style = "liquidity", shadow = false) {
   const loaded = isPosition(style) ? await loadDaily(id) : await load(id);
-  return rowFromLoaded(id, loaded, trail, style);
+  const row = rowFromLoaded(id, loaded, trail, style);
+  if (shadow && !isPosition(style)) {
+    const result = supportResistanceShadow(loaded.bars);
+    row.sr_shadow = result.candidate;
+    row.sr_shadow_stats = result.stats;
+  }
+  return row;
 }
 
 function sumRecords(rows) {
@@ -1646,22 +1990,44 @@ async function scanner() {
   return { results, qualified: view.qualified, note: "Unqualified rows are not ranked as trades. No order is sent." };
 }
 
-async function fetchYahooVendor(vendor, interval, range, bucketSeconds, cacheKey, ttlMs) {
+async function fetchYahooVendor(vendor, interval, range, bucketSeconds, cacheKey, ttlMs, options = {}) {
   const cached = cache.get(cacheKey);
-  if (cached && Date.now() - cached.at < ttlMs) return cached.value;
+  const bucketMoved = barBucketStale(cached, bucketSeconds);
+  const priority = options.priority === true;
+  // During the candle-close window, leave non-priority charts on their last
+  // bars so gold and the pinned pairs can download the new candle first.
+  if (cached && bucketMoved && !priority && inPriorityWindow()) return cachedQuoteValue(cached);
+  if (cached && !bucketMoved && Date.now() - cached.at < ttlMs) return cachedQuoteValue(cached);
   // Serve a slightly stale quote rather than failing the whole desk when Yahoo is slow.
-  if (cached && Date.now() - cached.at < ttlMs * 12) {
+  // A new 15-minute candle never uses this shortcut — the close has to be fetched.
+  if (cached && !bucketMoved && !priority && Date.now() - cached.at < ttlMs * 12) {
     if (canBackgroundYahooRefresh()) {
       fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs).catch(() => {});
     }
-    return cached.value;
+    return cachedQuoteValue(cached);
   }
-  return fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs);
+  const value = await fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cacheKey, ttlMs);
+  const latest = cache.get(cacheKey);
+  return latest ? cachedQuoteValue(latest) : value;
 }
 
-function isGitHubPagesRuntime() {
+function cachedQuoteValue(cached) {
+  const value = cached?.value;
+  if (!value || value.ageSeconds == null) return value;
+  const ageSeconds = Math.max(0, Number(value.ageSeconds) + Math.floor((Date.now() - cached.at) / 1000));
+  let status = "stale";
+  if (value.interval === "1d") {
+    status = ageSeconds <= 2 * 24 * 60 * 60 ? "live" : ageSeconds <= 4 * 24 * 60 * 60 ? "delayed" : "stale";
+  } else {
+    status = ageSeconds <= 120 ? "live" : ageSeconds <= 20 * 60 ? "delayed" : "stale";
+  }
+  return { ...value, ageSeconds, status };
+}
+
+function isStaticDeploymentRuntime() {
   try {
-    return String(globalThis.location?.hostname || "").endsWith("github.io");
+    const host = String(globalThis.location?.hostname || "").toLowerCase();
+    return host.endsWith("github.io") || host.endsWith("vercel.app");
   } catch (_) {
     return false;
   }
@@ -1708,9 +2074,10 @@ async function fetchYahooPayloadOnce(vendor, interval, range, url) {
     } catch (_) {
       // Browser CORS or network failure.
     }
-    // Public GitHub Pages has no serverless Yahoo path; use a read-only JSON relay there only.
-    // Sequential (not parallel) so one Pages visitor cannot double-hit the relay.
-    if (!isGitHubPagesRuntime()) return null;
+    // GitHub Pages and the Vercel static app both run this observer in a service worker;
+    // neither has a server-side Yahoo route, so fall back to a read-only JSON relay.
+    // Sequential (not parallel) to avoid doubling requests when the primary relay is slow.
+    if (!isStaticDeploymentRuntime()) return null;
     const relays = [
       `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
       `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
@@ -1782,8 +2149,8 @@ async function fetchYahooVendorFresh(vendor, interval, range, bucketSeconds, cac
   return value;
 }
 
-async function fetchYahoo(id, interval, range, bucketSeconds, cacheKey, ttlMs) {
-  return fetchYahooVendor(FEEDS[id].vendor, interval, range, bucketSeconds, cacheKey, ttlMs);
+async function fetchYahoo(id, interval, range, bucketSeconds, cacheKey, ttlMs, options) {
+  return fetchYahooVendor(FEEDS[id].vendor, interval, range, bucketSeconds, cacheKey, ttlMs, options);
 }
 
 let gold247Shift = null;
@@ -1798,12 +2165,15 @@ function shiftBars(bars, shift) {
   }));
 }
 
-async function loadXau247(interval, range, bucketSeconds, cacheKey, ttlMs) {
+async function loadXau247(interval, range, bucketSeconds, cacheKey, ttlMs, options = {}) {
   const cached = cache.get(cacheKey);
-  if (cached && Date.now() - cached.at < ttlMs) return cached.value;
+  const bucketMoved = barBucketStale(cached, bucketSeconds);
+  const priority = options.priority === true;
+  if (cached && bucketMoved && !priority && inPriorityWindow()) return cachedQuoteValue(cached);
+  if (cached && !bucketMoved && Date.now() - cached.at < ttlMs) return cachedQuoteValue(cached);
   const [paxg, comex] = await Promise.all([
-    fetchYahooVendor("PAXG-USD", interval, range, bucketSeconds, `${cacheKey}:paxg`, ttlMs),
-    fetchYahooVendor("GC=F", interval, range, bucketSeconds, `${cacheKey}:gcf`, ttlMs),
+    fetchYahooVendor("PAXG-USD", interval, range, bucketSeconds, `${cacheKey}:paxg`, ttlMs, options),
+    fetchYahooVendor("GC=F", interval, range, bucketSeconds, `${cacheKey}:gcf`, ttlMs, options),
   ]);
   if (paxg.price == null || !paxg.bars.length) {
     const fallback = comex.price != null ? { ...comex, vendor: "GC=F" } : paxg;
@@ -1935,29 +2305,48 @@ const TV_TICKERS = {
   HK50: "TVC:HSI",
   STOXX50: "TVC:SX5E",
 };
+for (const id of Object.keys(FEEDS)) {
+  if (id === "DXY" && !TV_TICKERS[id]) TV_TICKERS[id] = "TVC:DXY";
+  else if (/^[A-Z]{6}$/.test(id) && !TV_TICKERS[id]) TV_TICKERS[id] = `FX_IDC:${id}`;
+}
 
 let tvQuoteCache = { at: 0, prices: null };
+let tvQuoteInflight = null;
 
 async function tradingViewPrices() {
   if (tvQuoteCache.prices && Date.now() - tvQuoteCache.at < 15_000) return tvQuoteCache.prices;
+  if (tvQuoteInflight) return tvQuoteInflight;
+  tvQuoteInflight = fetchTradingViewPrices();
+  try {
+    return await tvQuoteInflight;
+  } finally {
+    tvQuoteInflight = null;
+  }
+}
+
+async function fetchTradingViewPrices() {
   const tickers = [...new Set(Object.values(TV_TICKERS))];
   let byTicker = {};
-  try {
+  // Keep scanner payloads bounded as the full Exness FX catalog grows.
+  const tickerBatches = [];
+  for (let offset = 0; offset < tickers.length; offset += 40) tickerBatches.push(tickers.slice(offset, offset + 40));
+  const scans = await Promise.allSettled(tickerBatches.map(async (batch) => {
     const response = await fetch("https://scanner.tradingview.com/global/scan", {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "LiquidityPro/0.1" },
-      body: JSON.stringify({ symbols: { tickers, query: { types: [] } }, columns: ["close"] }),
+      body: JSON.stringify({ symbols: { tickers: batch, query: { types: [] } }, columns: ["close"] }),
       signal: AbortSignal.timeout(6_000),
     });
-    if (response.ok) {
-      const payload = await response.json();
-      for (const row of payload.data || []) {
-        const value = Number(row.d && row.d[0]);
-        if (row.s && Number.isFinite(value)) byTicker[row.s] = value;
-      }
+    if (!response.ok) return [];
+    const payload = await response.json();
+    return payload.data || [];
+  }));
+  for (const result of scans) {
+    if (result.status !== "fulfilled") continue;
+    for (const row of result.value) {
+      const value = Number(row.d && row.d[0]);
+      if (row.s && Number.isFinite(value)) byTicker[row.s] = value;
     }
-  } catch (_) {
-    byTicker = {};
   }
   const prices = {};
   const missing = [];
@@ -1965,9 +2354,9 @@ async function tradingViewPrices() {
     if (Number.isFinite(byTicker[ticker])) prices[id] = byTicker[ticker];
     else missing.push(ticker);
   }
-  // A dropped symbol in the big scan (natural gas was the one that stayed on the futures price)
-  // is fetched on its own so the level shift still happens.
-  for (const ticker of [...new Set(missing)]) {
+  // Only retry the known one-off mismatch. Serial retries for every unsupported ticker
+  // would make a larger universe slow and delay the first usable board.
+  for (const ticker of [...new Set(missing)].filter((value) => value === TV_TICKERS.XNGUSD)) {
     try {
       const response = await fetch("https://scanner.tradingview.com/global/scan", {
         method: "POST",
@@ -2001,11 +2390,14 @@ async function alignToTradingView(id, loaded) {
 }
 
 async function load(id) {
-  // Metals refresh faster so XAU/XAG ready tickets are less likely to miss the window.
-  const ttlMs = isMetalFocus(id) ? 12_000 : 25_000;
+  // Metals stay on a short quote so a forming-candle Early Entry can appear
+  // before the 15-minute close. Pinned pairs refresh quickly after that close.
+  const priority = isPrioritySymbol(id);
+  const ttlMs = isMetalFocus(id) ? 8_000 : priority ? 12_000 : 30_000;
+  const options = { priority };
   const loaded = id === "XAUUSD247"
-    ? await loadXau247("15m", "1mo", 15 * 60, "xau247:15m", ttlMs)
-    : await fetchYahoo(id, "15m", "1mo", 15 * 60, id, ttlMs);
+    ? await loadXau247("15m", "1mo", 15 * 60, "xau247:15m", ttlMs, options)
+    : await fetchYahoo(id, "15m", "1mo", 15 * 60, id, ttlMs, options);
   return alignToTradingView(id, loaded);
 }
 
@@ -2078,6 +2470,33 @@ function plan(bars) {
     if (!confirmIsLive(closed, confirm.index, "liquidity")) continue;
     setup = { ...swept, index: confirm.index, time: confirm.time, signalIndex: index };
   }
+  // A forming M15 candle can already sweep and reclaim a known pool before its
+  // close. Surface that as an early, non-ready watch so a user can inspect a
+  // small starter while the closed-candle confirmation is still pending.
+  // The normal Ready path and its backtest record continue to require closed
+  // candles, displacement, and next-bar hold.
+  if (!setup && bars.length > closed.length) {
+    const forming = bars[bars.length - 1];
+    let liveSweep = null;
+    for (const pool of pools) {
+      if (pool.index >= closed.length || closed.length - pool.index > 48) continue;
+      let candidate = null;
+      if (pool.side === "BSL" && forming.high > pool.price && forming.close < pool.price) {
+        candidate = { direction: "bearish", pool: pool.price, extreme: forming.high, close: forming.close, index: closed.length, time: forming.time, reclaimed: true, projected: false, live_candidate: true, heat: pool.heat || 0, touches: pool.touches || 1, side: pool.side };
+      }
+      if (pool.side === "SSL" && forming.low < pool.price && forming.close > pool.price) {
+        candidate = { direction: "bullish", pool: pool.price, extreme: forming.low, close: forming.close, index: closed.length, time: forming.time, reclaimed: true, projected: false, live_candidate: true, heat: pool.heat || 0, touches: pool.touches || 1, side: pool.side };
+      }
+      if (!candidate) continue;
+      const depth = Math.abs(candidate.extreme - candidate.pool);
+      const heldDistance = candidate.direction === "bullish" ? candidate.close - candidate.pool : candidate.pool - candidate.close;
+      if (depth < atr * 0.18 || depth > atr * 1.15 || heldDistance < atr * 0.08) continue;
+      if (candidate.direction === "bullish" ? closeLocation(forming) < 0.48 : closeLocation(forming) > 0.52) continue;
+      if (!heatAllows(pools, candidate)) continue;
+      if (!liveSweep || candidate.heat > liveSweep.heat || (candidate.heat === liveSweep.heat && candidate.touches > liveSweep.touches)) liveSweep = candidate;
+    }
+    if (liveSweep) setup = liveSweep;
+  }
   if (!setup) {
     const ssl = [...pools].reverse().find((pool) => pool.side === "SSL");
     const bsl = [...pools].reverse().find((pool) => pool.side === "BSL");
@@ -2117,7 +2536,7 @@ function plan(bars) {
       if (rr < 1.2) targets = floor;
     }
   }
-  const recent = !setup.projected && setup.reclaimed && confirmIsLive(closed, setup.index, "liquidity");
+  const recent = !setup.projected && !setup.live_candidate && setup.reclaimed && confirmIsLive(closed, setup.index, "liquidity");
   const side = setup.direction === "bullish" ? "BUY" : "SELL";
   const rr1 = !targets[0] || risk === 0 ? null : Math.abs(targets[0] - entry) / risk;
   const qualified = recent && placed.logical && targets[0] != null && (rr1 == null || rr1 >= 1.15);
@@ -2137,6 +2556,8 @@ function plan(bars) {
       ? `The support stop would be ${riskPct.toFixed(2)}% away, so this is not called ready.`
       : setup.projected
         ? "Nearest liquidity is marked for the chart. No reclaim confirmation yet, so this is not a waiting ticket."
+      : setup.live_candidate
+        ? "A forming candle has swept and reclaimed a known liquidity pool. This is an early watch only; the close, displacement, and follow-through confirmation are still pending."
       : action === "WAITING_FOR_CONFIRMATION"
         ? "Entry, stop, and targets are drawn from the swept support. The rejection is not clean enough to call ready."
         : "No target is confirmed, so this is not an order.";
@@ -2152,7 +2573,7 @@ function plan(bars) {
     risk_percent: riskPct,
     score: null,
     score_is_probability: false,
-    data_timestamp: last.time,
+    data_timestamp: setup.live_candidate ? setup.time : last.time,
     data_status: "delayed",
     source: "yahoo_finance",
     rejection_reasons: action === "NO_TRADE" ? [{ code: "STALE_SETUP", message: text }] : [],
@@ -2183,26 +2604,16 @@ function plan(bars) {
   };
 }
 
-function planFor(bars, style) {
-  if (style === "price") return pricePlan(bars);
-  if (style === "swing") return swingPlan(bars);
-  if (style === "breakout") return breakoutPlan(bars);
-  if (style === "trendline") return trendlinePlan(bars);
-  if (style === "sr") return srPlan(bars);
-  if (style === "position") return positionPlan(bars);
-  return plan(bars);
-}
-
-function srPlan(bars) {
-  const empty = base("NO_TRADE", null, "No support or resistance turn.");
-  if (bars.length < 30) return { ...empty, order_valid: false, manage_stage: "none" };
-  const closed = bars.slice(0, -1);
+// Experimental support/resistance entries run only for shadow display. They never
+// become rows in Ready or enter the established desks' alerts and statistics.
+function supportResistanceCandidate(closed) {
+  if (!Array.isArray(closed) || closed.length < 30) return null;
   const last = closed[closed.length - 1];
   const atr = averageRange(closed);
   const zones = swings(closed, atr);
   let setup = null;
-  const start = Math.max(8, closed.length - (liveReadyBars("sr") + 2));
-  for (let index = start; index < closed.length - 1; index += 1) {
+  // Evaluate only recent closed turns; entry is after one additional closed bar holds.
+  for (let index = Math.max(8, closed.length - 9); index < closed.length - 1; index += 1) {
     const bar = closed[index];
     const supports = zones.filter((zone) => zone.side === "SSL" && zone.index < index - 1);
     const resists = zones.filter((zone) => zone.side === "BSL" && zone.index < index - 1);
@@ -2214,23 +2625,13 @@ function srPlan(bars) {
       const near = Math.abs(bar.close - support.price) <= atr * 0.45;
       const confirm = nextBarHold(closed, index, (next) => next.close >= bar.close - atr * 0.05 && next.low > support.price - atr * 0.2);
       if (turned && near && confirm) {
-        const wick = Math.min(bar.low, support.price);
-        const stop = wick - Math.max(atr * 0.08, tick(bar.close));
-        const entry = bar.close;
+        const entry = confirm.close;
+        const stop = Math.min(bar.low, support.price) - Math.max(atr * 0.08, tick(entry));
         const risk = entry - stop;
-        const riskPct = entry ? (risk / entry) * 100 : 0;
+        const riskPct = entry ? risk / entry * 100 : 0;
         if (risk > 0 && riskPct <= 0.55 && riskPct >= 0.04 && risk <= atr * 0.7) {
-          const nextRes = resists.filter((zone) => zone.price > entry + risk * 1.2).sort((a, b) => a.price - b.price)[0];
-          setup = {
-            direction: "bullish",
-            entry,
-            stop,
-            index: confirm.index,
-            time: confirm.time,
-            zone: support.price,
-            touches: support.touches || 1,
-            opposite: nextRes ? nextRes.price : null,
-          };
+          const opposite = resists.filter((zone) => zone.price > entry + risk * 1.2).sort((a, b) => a.price - b.price)[0];
+          setup = { action: "BUY", level_type: "support", level: support.price, entry, stop, risk, opposite: opposite?.price ?? null, touches: support.touches || 1, setup_time: confirm.time, signal_time: bar.time, index: confirm.index };
         }
       }
     }
@@ -2242,86 +2643,91 @@ function srPlan(bars) {
       const near = Math.abs(bar.close - resist.price) <= atr * 0.45;
       const confirm = nextBarHold(closed, index, (next) => next.close <= bar.close + atr * 0.05 && next.high < resist.price + atr * 0.2);
       if (turned && near && confirm) {
-        const wick = Math.max(bar.high, resist.price);
-        const stop = wick + Math.max(atr * 0.08, tick(bar.close));
-        const entry = bar.close;
+        const entry = confirm.close;
+        const stop = Math.max(bar.high, resist.price) + Math.max(atr * 0.08, tick(entry));
         const risk = stop - entry;
-        const riskPct = entry ? (risk / entry) * 100 : 0;
+        const riskPct = entry ? risk / entry * 100 : 0;
         if (risk > 0 && riskPct <= 0.55 && riskPct >= 0.04 && risk <= atr * 0.7) {
-          const nextSup = supports.filter((zone) => zone.price < entry - risk * 1.2).sort((a, b) => b.price - a.price)[0];
-          setup = {
-            direction: "bearish",
-            entry,
-            stop,
-            index: confirm.index,
-            time: confirm.time,
-            zone: resist.price,
-            touches: resist.touches || 1,
-            opposite: nextSup ? nextSup.price : null,
-          };
+          const opposite = supports.filter((zone) => zone.price < entry - risk * 1.2).sort((a, b) => b.price - a.price)[0];
+          setup = { action: "SELL", level_type: "resistance", level: resist.price, entry, stop, risk, opposite: opposite?.price ?? null, touches: resist.touches || 1, setup_time: confirm.time, signal_time: bar.time, index: confirm.index };
         }
       }
     }
   }
-  if (!setup) return { ...empty, data_timestamp: last.time, setup_time: null, order_valid: false, manage_stage: "none", ...times(last.time) };
-  const bull = setup.direction === "bullish";
-  const entry = setup.entry;
-  const stop = setup.stop;
-  const risk = Math.abs(entry - stop);
-  const riskPct = entry ? (risk / entry) * 100 : 0;
-  const sign = bull ? 1 : -1;
-  const oppositeOk = setup.opposite != null && Math.abs(setup.opposite - entry) / risk >= 1.2 && Math.abs(setup.opposite - entry) / risk <= 4;
-  const targets = oppositeOk
-    ? [setup.opposite, entry + sign * risk * 2.2, entry + sign * risk * 3.2]
-    : [1.5, 2.4, 3.2].map((mult) => entry + sign * risk * mult);
-  const recent = confirmIsLive(closed, setup.index, "sr");
-  const side = bull ? "BUY" : "SELL";
-  const ready = recent && risk > 0 && targets[0] != null;
-  const action = ready ? side : "WAITING_FOR_CONFIRMATION";
-  const where = bull ? "support" : "resistance";
-  const touchNote = setup.touches <= 1 ? "a single test" : `${setup.touches} tests`;
-  const message = ready
-    ? `${action} at ${where} is ready. Price turned after ${touchNote} and closed back through the level. Entry is that close. Stop is tight beyond the level, ${riskPct.toFixed(2)}% away. You place the order. Nothing is sent.`
-    : "A support or resistance turn is marked, but the confirmation is no longer fresh.";
+  if (!setup || setup.index !== closed.length - 1) return null;
+  const oppositeR = setup.opposite == null ? null : Math.abs(setup.opposite - setup.entry) / setup.risk;
+  const useOpposite = oppositeR != null && oppositeR >= 1.2 && oppositeR <= 4;
+  const targetR = useOpposite ? oppositeR : 1.5;
   return {
-    action,
-    instrument_id: null,
-    entry,
-    stop,
-    tp1: targets[0],
-    tp2: targets[1],
-    tp3: targets[2],
-    rr1: risk === 0 || targets[0] == null ? null : Math.abs(targets[0] - entry) / risk,
-    risk_percent: riskPct,
-    score: null,
-    score_is_probability: false,
-    data_timestamp: last.time,
-    data_status: "delayed",
-    source: "yahoo_finance",
-    rejection_reasons: action === "NO_TRADE" ? [{ code: "NO_PATTERN", message }] : [],
-    explanation: [message, "This desk does not wait for two or three touches. One turn at the level is enough when the stop stays tight.", "Orders are not sent."],
-    levels: {
-      entry,
-      stop,
-      tp1: targets[0],
-      tp2: targets[1],
-      tp3: targets[2],
-      zone: setup.zone,
-      touches: setup.touches,
-      status: action === "BUY" || action === "SELL" ? "ready" : "conditional",
-      evidence: "calculated",
-    },
-    markers: [{ time: setup.time, kind: "SR", direction: setup.direction }],
-    liquidity: [],
-    fvgs: [],
-    order_blocks: [],
-    plan: message,
-    heat: setup.touches,
-    heat_touches: setup.touches,
-    setup_time: setup.time,
-    order_valid: action === "BUY" || action === "SELL",
-    ...times(setup.time),
+    ...setup,
+    rr1: targetR,
+    tp1: useOpposite ? setup.opposite : setup.action === "BUY" ? setup.entry + setup.risk * targetR : setup.entry - setup.risk * targetR,
+    risk_percent: setup.entry ? setup.risk / setup.entry * 100 : null,
+    status: "shadow",
+    note: "One closed rejection and one closed-bar hold at a support/resistance zone; candidate only, not a trade ticket.",
   };
+}
+
+function supportResistanceShadow(bars) {
+  const closed = Array.isArray(bars) ? bars.slice(0, -1) : [];
+  if (closed.length < 60) return { candidate: null, stats: { sample: 0, closed: 0, wins: 0, win_rate: null, average_r: null, open: 0 } };
+  // Replay a bounded recent sample. If one candle crosses both stop and target,
+  // score the stop first to keep the shadow results conservative.
+  const start = Math.max(55, closed.length - 180);
+  const outcomes = [];
+  let active = null;
+  for (let i = start; i < closed.length; i += 1) {
+    const bar = closed[i];
+    let closedThisBar = false;
+    if (active) {
+      const long = active.action === "BUY";
+      const stopped = long ? bar.low <= active.stop : bar.high >= active.stop;
+      const targetHit = long ? bar.high >= active.tp1 : bar.low <= active.tp1;
+      if (stopped) {
+        outcomes.push(-1);
+        active = null;
+        closedThisBar = true;
+      } else if (targetHit) {
+        outcomes.push(active.rr1);
+        active = null;
+        closedThisBar = true;
+      } else if (i - active.index >= 48) {
+        const exit = bar.close;
+        outcomes.push(long ? (exit - active.entry) / active.risk : (active.entry - exit) / active.risk);
+        active = null;
+        closedThisBar = true;
+      }
+    }
+    if (!active && !closedThisBar) {
+      const candidate = supportResistanceCandidate(closed.slice(0, i + 1));
+      if (candidate) {
+        active = { ...candidate, index: i, risk: Math.abs(candidate.entry - candidate.stop) };
+      }
+    }
+  }
+  const wins = outcomes.filter((value) => value > 0).length;
+  const averageR = outcomes.length ? outcomes.reduce((sum, value) => sum + value, 0) / outcomes.length : null;
+  return {
+    candidate: supportResistanceCandidate(closed),
+    stats: {
+      sample: outcomes.length,
+      closed: outcomes.length,
+      wins,
+      win_rate: outcomes.length ? wins / outcomes.length : null,
+      average_r: averageR,
+      open: active ? 1 : 0,
+      method: "Recent M15 replay; same-candle stop/target counts as stop; one position at a time.",
+    },
+  };
+}
+
+function planFor(bars, style) {
+  if (style === "price") return pricePlan(bars);
+  if (style === "swing") return swingPlan(bars);
+  if (style === "breakout") return breakoutPlan(bars);
+  if (style === "trendline") return trendlinePlan(bars);
+  if (style === "position") return positionPlan(bars);
+  return plan(bars);
 }
 
 function bodyStrength(bar) {
