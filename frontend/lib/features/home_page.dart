@@ -3604,13 +3604,13 @@ class _HomePageState extends State<HomePage> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Walk-forward on the loaded candles. Win rate ${pct(winRate)} on $closed closed trades. Average closed result ${avgExpectancy == null ? '—' : '${avgExpectancy.toStringAsFixed(3)}%'}.' ,
+            'Walk-forward on the loaded candles. Win rate ${pct(winRate)} on $closed closed trades. Average closed result ${avgExpectancy == null ? '—' : '${avgExpectancy.toStringAsFixed(3)}%'}. First target is 2R.' ,
             style: const TextStyle(color: Color(0xFFC5CED6), fontSize: 12, height: 1.35),
           ),
           const SizedBox(height: 6),
           for (final row in rows)
             Text(
-              '${row['style_label'] ?? row['style']} · win ${pct(row['win_rate'] is num ? row['win_rate'] as num : null)} · ${row['closed_trades']} closed · TP1 ${_pct(row['tp1_rate'])} · expectancy ${row['expectancy'] is num ? (row['expectancy'] as num).toStringAsFixed(3) : '—'}%',
+              '${row['style_label'] ?? row['style']} · win ${pct(row['win_rate'] is num ? row['win_rate'] as num : null)} · ${row['closed_trades']} closed · TP1 ${_pct(row['tp1_rate'])} · expectancy ${row['expectancy'] is num ? (row['expectancy'] as num).toStringAsFixed(3) : '—'}%${row['expectancy_r'] is num ? ' · ${(row['expectancy_r'] as num).toStringAsFixed(2)}R' : ''}',
               style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11, height: 1.35),
             ),
         ],
@@ -3892,7 +3892,7 @@ class _HomePageState extends State<HomePage> {
                   'TP1 ${pretty(metrics['tp1_hit'])}    TP2 ${pretty(metrics['tp2_hit'])}    TP3 ${pretty(metrics['tp3_hit'])}',
                 ),
                 Text(
-                  'Win rate ${_rate(metrics['win_rate'])}    expectancy ${pretty(metrics['expectancy'])}',
+                  'Win rate ${_rate(metrics['win_rate'])}    expectancy ${pretty(metrics['expectancy'])}%    ${metrics['expectancy_r'] is num ? (metrics['expectancy_r'] as num).toStringAsFixed(2) : '—'}R    payoff ${metrics['payoff'] is num ? (metrics['payoff'] as num).toStringAsFixed(2) : '—'}',
                 ),
                 Text(
                   'Net ${pretty(metrics['net_profit'])}    max drawdown ${_rate(metrics['max_drawdown_fraction'])}',
