@@ -53,6 +53,7 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic>? _chart;
   Map<String, dynamic>? _backtest;
   String? _selected;
+  Map<String, dynamic>? _pinnedSignal;
   String? _error;
   String? _backtestError;
   String _alertPermission = 'default';
@@ -254,7 +255,7 @@ class _HomePageState extends State<HomePage> {
       _noticeBehind(tradeRows);
       _drainWorkerHeld(tradeRows);
       final readyRows = _readyRowsFrom(tradeRows);
-      final chartTrade = _chartTradeFor(readyRows);
+      final chartTrade = _pinnedMatch(tradeRows) ?? _chartTradeFor(readyRows);
       final selectedIsInSession = sessionRows.any(
         (row) => row['instrument_id']?.toString() == _selected,
       );
@@ -347,6 +348,46 @@ class _HomePageState extends State<HomePage> {
     return const Duration(seconds: 3);
   }
 
+  Map<String, dynamic>? _pinnedMatch(List<Map<String, dynamic>> rows) {
+    final pinned = _pinnedSignal;
+    if (pinned == null) return null;
+    final id = pinned['instrument_id']?.toString();
+    final style = pinned['style']?.toString();
+    for (final row in rows) {
+      if (row['instrument_id']?.toString() != id) continue;
+      if (style != null && row['style']?.toString() != style) continue;
+      if (row['entry'] == null || row['stop'] == null || row['tp1'] == null) continue;
+      return row;
+    }
+    return pinned;
+  }
+
+  String? _chartSide(Map<String, dynamic> row) {
+    final action = row['action']?.toString();
+    if (action == 'BUY' || action == 'SELL') return action;
+    final explicit = row['early_entry_side']?.toString();
+    if (explicit == 'BUY' || explicit == 'SELL') return explicit;
+    final entry = row['entry'];
+    final stop = row['stop'];
+    if (entry is num && stop is num && stop != entry) {
+      return stop < entry ? 'BUY' : 'SELL';
+    }
+    return action;
+  }
+
+  Future<void> _openSignal(Map<String, dynamic> row) async {
+    final id = row['instrument_id']?.toString();
+    if (id == null || id.isEmpty) return;
+    final pinned = Map<String, dynamic>.from(row);
+    setState(() {
+      _selected = id;
+      _pinnedSignal = pinned;
+      _backtest = null;
+      _backtestError = null;
+    });
+    await _refreshChart(_loadGen, pinned, id, _trail ? '1' : '0', force: true);
+  }
+
   Map<String, dynamic>? _chartTradeFor(List<Map<String, dynamic>> readyRows) {
     Map<String, dynamic>? chartTrade;
     for (final row in readyRows) {
@@ -375,13 +416,15 @@ class _HomePageState extends State<HomePage> {
     int gen,
     Map<String, dynamic>? chartTrade,
     String? preferred,
-    String trail,
-  ) async {
+    String trail, {
+    bool force = false,
+  }) async {
     if (!widget.chartVisible || preferred == null) return;
     final chartStyle = chartTrade?['style']?.toString() ?? widget.style;
-    final chartKey = '$preferred|$chartStyle|${chartTrade?['setup_time'] ?? ''}';
+    final chartKey =
+        '$preferred|$chartStyle|${chartTrade?['setup_time'] ?? ''}|${chartTrade?['entry']}|${chartTrade?['stop']}|${chartTrade?['tp1']}';
     final shouldReloadChart =
-        _chart == null || chartKey != _lastChartKey || gen % 3 == 1;
+        force || _chart == null || chartKey != _lastChartKey || gen % 3 == 1;
     if (!shouldReloadChart) return;
     final timeframe = chartStyle == 'position' ? 'D1' : 'M15';
     try {
@@ -394,15 +437,27 @@ class _HomePageState extends State<HomePage> {
         final rawDecision =
             (chart['decision'] as Map?)?.cast<String, dynamic>() ??
             const <String, dynamic>{};
+        final entry = chartTrade['entry'];
+        final stop = chartTrade['original_stop'] ?? chartTrade['stop'];
+        final tp1 = chartTrade['tp1'];
+        final tp2 = chartTrade['tp2'];
+        final tp3 = chartTrade['tp3'];
         chart['decision'] = {
           ...rawDecision,
-          'action': chartTrade['action'],
-          'entry': chartTrade['entry'],
-          'stop': chartTrade['original_stop'] ?? chartTrade['stop'],
-          'tp1': chartTrade['tp1'],
-          'tp2': chartTrade['tp2'],
-          'tp3': chartTrade['tp3'],
+          'action': _chartSide(chartTrade),
+          'entry': entry,
+          'stop': stop,
+          'tp1': tp1,
+          'tp2': tp2,
+          'tp3': tp3,
           'order_valid': true,
+          'levels': {
+            'entry': entry,
+            'stop': stop,
+            'tp1': tp1,
+            'tp2': tp2,
+            'tp3': tp3,
+          },
         };
         chart['ticket_style'] = chartTrade['style_label'];
       }
@@ -2202,6 +2257,8 @@ class _HomePageState extends State<HomePage> {
         const SizedBox(height: 8),
         _heldPanel(),
         const SizedBox(height: 8),
+        _accuracyPanel(),
+        const SizedBox(height: 8),
         _historyPanel(available),
       ],
     );
@@ -2588,9 +2645,13 @@ class _HomePageState extends State<HomePage> {
     final reason = gate != null
         ? 'Held by $gate${detail == null || detail.isEmpty ? '' : ' · $detail'}'
         : 'Waiting for a cleaner confirmation';
+    final selected = row['instrument_id']?.toString() == _selected;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: Panel(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _openSignal(row),
+        child: Panel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2627,7 +2688,7 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 4),
             Text(
-              '${row['style_label'] ?? 'Desk'} · ${_winLabel(row)} · $reason',
+              '${row['style_label'] ?? 'Desk'} · ${_winLabel(row)} · $reason${selected ? ' · chart open' : ''}',
               style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
             ),
             const SizedBox(height: 6),
@@ -2694,6 +2755,7 @@ class _HomePageState extends State<HomePage> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -2786,7 +2848,7 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 4),
             Text(
-              '${row['style_label'] ?? 'Desk'} · ${_winLabel(row)} · ${_appearedLabel(row)}',
+              '${row['style_label'] ?? 'Desk'} · ${_winLabel(row)} · ${_appearedLabel(row)} · tap for chart',
               style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
             ),
             const SizedBox(height: 6),
@@ -2863,7 +2925,7 @@ class _HomePageState extends State<HomePage> {
         ),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () => _copySymbol(symbol, row: row),
+          onTap: () => _openSignal(row),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -3491,10 +3553,69 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  String _pct(Object? value) {
+    if (value is! num) return '—';
+    return '${(value * 100).toStringAsFixed(0)}%';
+  }
+
   String _winLabel(Map<String, dynamic> row) {
-    final value = row['win_rate'];
-    if (value is! num) return 'Win rate —';
-    return 'Win rate ${(value * 100).toStringAsFixed(0)}%';
+    final win = _pct(row['win_rate']);
+    final expected = _pct(row['expected_win_rate'] ?? row['recent_win_rate'] ?? row['win_rate']);
+    final need = _pct(row['required_win_rate']);
+    final rr = row['rr1'];
+    final reward = rr is num ? ' · RR ${rr.toStringAsFixed(2)}' : '';
+    return 'Win rate $win · expected $expected · need $need$reward';
+  }
+
+  Widget _accuracyPanel() {
+    final raw = _board?['strategies'];
+    if (raw is! List || raw.isEmpty) return const SizedBox.shrink();
+    final rows = raw.whereType<Map>().map((row) => row.cast<String, dynamic>()).where((row) {
+      final closed = row['closed_trades'];
+      return closed is num && closed > 0;
+    }).toList();
+    if (rows.isEmpty) return const SizedBox.shrink();
+    var closed = 0;
+    var wins = 0.0;
+    var expectancy = 0.0;
+    var weight = 0;
+    for (final row in rows) {
+      final n = (row['closed_trades'] as num).toInt();
+      final rate = row['win_rate'];
+      final avg = row['expectancy'];
+      closed += n;
+      if (rate is num) wins += rate * n;
+      if (avg is num) {
+        expectancy += avg * n;
+        weight += n;
+      }
+    }
+    final winRate = closed > 0 ? wins / closed : null;
+    final avgExpectancy = weight > 0 ? expectancy / weight : null;
+    String pct(num? value) => value == null ? '—' : '${(value * 100).toStringAsFixed(1)}%';
+    return Panel(
+      padding: const EdgeInsets.all(10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Backtest so far · current rules',
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Walk-forward on the loaded candles. Win rate ${pct(winRate)} on $closed closed trades. Average closed result ${avgExpectancy == null ? '—' : '${avgExpectancy.toStringAsFixed(3)}%'}.' ,
+            style: const TextStyle(color: Color(0xFFC5CED6), fontSize: 12, height: 1.35),
+          ),
+          const SizedBox(height: 6),
+          for (final row in rows)
+            Text(
+              '${row['style_label'] ?? row['style']} · win ${pct(row['win_rate'] is num ? row['win_rate'] as num : null)} · ${row['closed_trades']} closed · TP1 ${_pct(row['tp1_rate'])} · expectancy ${row['expectancy'] is num ? (row['expectancy'] as num).toStringAsFixed(3) : '—'}%',
+              style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11, height: 1.35),
+            ),
+        ],
+      ),
+    );
   }
 
   Widget _pairGrid(List<Map<String, dynamic>> rows, bool wide) {
