@@ -1091,7 +1091,6 @@ class _HomePageState extends State<HomePage> {
     const delisted = {
       'TRXUSD',
       'AVAXUSD',
-      'ES35',
       'COPPER',
       'DE40',
       'AU200',
