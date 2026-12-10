@@ -81,6 +81,9 @@ class _HomePageState extends State<HomePage> {
   Map<String, String> _todoStatus = {};
   DateTime? _clearedAt;
   final Set<String> _clearedIds = {};
+  /// Behind-ready cards stay until the user removes that card, or the same ticket moves to Ready.
+  final Map<String, Map<String, dynamic>> _keptBehind = {};
+  final Set<String> _dismissedBehind = {};
   List<Map<String, dynamic>> _history = const [];
   Timer? _refresh;
   Timer? _alertPing;
@@ -248,6 +251,7 @@ class _HomePageState extends State<HomePage> {
       }
       _pruneClearedIds();
       _retireExpiredTickets(tradeRows);
+      _syncKeptBehind(tradeRows);
       _dropExpired(tradeRows, fullUniverse: fullUniverse);
       // Queue sounds only. They play from the card's first frame, after setState.
       _noticeReady(tradeRows);
@@ -926,6 +930,10 @@ class _HomePageState extends State<HomePage> {
 
   void _onWorkerDismiss(String id) {
     if (id.isEmpty) return;
+    if (id.startsWith('behind:')) {
+      unawaited(_dismissBehind(id.substring('behind:'.length)));
+      return;
+    }
     if (!mounted) {
       _clearedIds.add(id);
       _lastNag.remove(id);
@@ -1062,6 +1070,25 @@ class _HomePageState extends State<HomePage> {
         _clearedIds.addAll(decoded.map((item) => item.toString()));
       }
     }
+    final behindRaw = prefs.getString('behind-ready-kept');
+    if (behindRaw != null && behindRaw.isNotEmpty) {
+      final decoded = jsonDecode(behindRaw);
+      if (decoded is List) {
+        for (final item in decoded.whereType<Map>()) {
+          final row = item.cast<String, dynamic>();
+          if (!_isWatchedExnessSymbol(row)) continue;
+          _keptBehind[_tradeId(row)] = row;
+        }
+      }
+    }
+    final behindDismissed = prefs.getString('behind-ready-dismissed');
+    if (behindDismissed != null && behindDismissed.isNotEmpty) {
+      final decoded = jsonDecode(behindDismissed);
+      if (decoded is List) {
+        _dismissedBehind.addAll(decoded.map((item) => item.toString()));
+        _keptBehind.removeWhere((id, _) => _dismissedBehind.contains(id));
+      }
+    }
     final historyRaw = prefs.getString('signal-history');
     if (historyRaw != null && historyRaw.isNotEmpty) {
       final decoded = jsonDecode(historyRaw);
@@ -1184,6 +1211,9 @@ class _HomePageState extends State<HomePage> {
       final action = row['action']?.toString();
       if (action != 'BUY' && action != 'SELL') continue;
       if (!_isTimeExpired(row)) continue;
+      // Behind ready is kept until the user removes it or the ticket becomes Ready.
+      if (row['gate'] != null || row['early_entry_available'] == true) continue;
+      if (_keptBehind.containsKey(_tradeId(row))) continue;
       final id = _tradeId(row);
       if (_clearedIds.add(id)) changed = true;
       _lastNag.remove(id);
@@ -1356,8 +1386,90 @@ class _HomePageState extends State<HomePage> {
     return row['action']?.toString() == 'WAITING_FOR_CONFIRMATION';
   }
 
+  bool _isBehindReadyRow(Map<String, dynamic> row) {
+    if (row['early_entry_available'] == true) return false;
+    return _isHeldRow(row);
+  }
+
+  bool _showKeptBehind(Map<String, dynamic> row) {
+    if (!_isWatchedExnessSymbol(row)) return false;
+    if (!_deskEnabled(row)) return false;
+    if (!_isHome) {
+      final style = row['style']?.toString() ?? 'liquidity';
+      if (style != widget.style) return false;
+    }
+    if (!_sessionAllows(row)) return false;
+    final id = _tradeId(row);
+    if (_dismissedBehind.contains(id)) return false;
+    if ((_todoStatus[id] ?? 'open') != 'open') return false;
+    if (row['entry'] == null || row['stop'] == null) return false;
+    for (final live in _orders) {
+      if (_tradeId(live) == id && _showInList(live)) return false;
+    }
+    return true;
+  }
+
+  void _syncKeptBehind(List<Map<String, dynamic>> rows) {
+    final before = _keptBehind.keys.toSet();
+    for (final row in rows) {
+      final id = _tradeId(row);
+      if (_showInList(row)) {
+        _keptBehind.remove(id);
+        continue;
+      }
+      if (_dismissedBehind.contains(id)) {
+        _keptBehind.remove(id);
+        continue;
+      }
+      if (!_isBehindReadyRow(row)) continue;
+      _keptBehind[id] = Map<String, dynamic>.from(row);
+    }
+    final after = _keptBehind.keys.toSet();
+    if (before.length != after.length || !before.containsAll(after)) {
+      unawaited(_persistBehind());
+    }
+  }
+
+  Future<void> _persistBehind() async {
+    final prefs = _prefsHold ?? await SharedPreferences.getInstance();
+    _prefsHold = prefs;
+    await prefs.setString(
+      'behind-ready-kept',
+      jsonEncode(_keptBehind.values.toList()),
+    );
+    await prefs.setString(
+      'behind-ready-dismissed',
+      jsonEncode(_dismissedBehind.toList()),
+    );
+  }
+
+  Future<void> _dismissBehind(String id) async {
+    if (!mounted) {
+      _keptBehind.remove(id);
+      _dismissedBehind.add(id);
+      return;
+    }
+    setState(() {
+      _keptBehind.remove(id);
+      _dismissedBehind.add(id);
+    });
+    await _persistBehind();
+  }
+
   List<Map<String, dynamic>> _heldRows() {
-    final held = _orders.where(_isHeldRow).toList();
+    final byId = <String, Map<String, dynamic>>{
+      for (final entry in _keptBehind.entries)
+        if (_showKeptBehind(entry.value)) entry.key: entry.value,
+    };
+    for (final row in _orders.where(_isBehindReadyRow)) {
+      final id = _tradeId(row);
+      if (_dismissedBehind.contains(id)) continue;
+      byId[id] = row;
+    }
+    for (final row in _orders.where(_isHeldRow)) {
+      if (row['early_entry_available'] == true) byId[_tradeId(row)] = row;
+    }
+    final held = byId.values.toList();
     held.sort((a, b) {
       DateTime? setupTime(Map<String, dynamic> row) {
         for (final key in const ['setup_time', 'signal_time', 'candle_time']) {
@@ -2429,7 +2541,7 @@ class _HomePageState extends State<HomePage> {
       children: [
         if (early.isNotEmpty) _earlyEntryPanel(early),
         if (gated.isNotEmpty) ...[
-          for (final row in gated.take(24))
+          for (final row in gated)
             _SignalFrame(
               signalId: 'behind:${_tradeId(row)}',
               cue: _soundCue,
@@ -2444,10 +2556,10 @@ class _HomePageState extends State<HomePage> {
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
             ),
             subtitle: const Text(
-              'Setups held by confirmation, price freshness, or accuracy gates.',
+              'Stays here until you remove it, or the same ticket moves to Ready.',
               style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
             ),
-            children: [for (final row in gated.take(24)) _heldCard(row)],
+            children: [for (final row in gated) _heldCard(row)],
           ),
         ],
       ],
@@ -2744,16 +2856,28 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
             const SizedBox(height: 6),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () => _copyHeldLevels(row),
-                icon: const Icon(Icons.copy, size: 16),
-                label: const Text('Copy held reference levels'),
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _copyHeldLevels(row),
+                    icon: const Icon(Icons.copy, size: 16),
+                    label: const Text('Copy held reference levels'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(width: 6),
+                OutlinedButton(
+                  onPressed: () => _dismissBehind(_tradeId(row)),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: const Color(0xFF8B98A5),
+                  ),
+                  child: const Text('Remove'),
+                ),
+              ],
             ),
           ],
         ),
