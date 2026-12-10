@@ -2148,7 +2148,10 @@ class _HomePageState extends State<HomePage> {
       }
     }
     final since = _clearedAt == null ? null : _pktLabel(_clearedAt!);
-    final scope = _isHome
+    final book = _board?['book_label']?.toString();
+    final scope = book != null && book.isNotEmpty
+        ? book
+        : _isHome
         ? (_isWeekendPkt
               ? widget.weekendSession
                     ? 'Home · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
