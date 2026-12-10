@@ -90,6 +90,7 @@ class _HomePageState extends State<HomePage> {
   Timer? _clock;
   int _loadGen = 0;
   String _pairQuery = '';
+  String _historyQuery = '';
   String? _lastChartKey;
   bool _boardInFlight = false;
   DateTime? _lastHomeScan;
@@ -1299,7 +1300,7 @@ class _HomePageState extends State<HomePage> {
             DateTime.fromMillisecondsSinceEpoch(0);
         return right.compareTo(left);
       });
-    _history = sorted.take(120).toList();
+    _history = sorted.take(400).toList();
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
     await prefs.setString('signal-history', jsonEncode(_history));
@@ -2888,42 +2889,78 @@ class _HomePageState extends State<HomePage> {
 
   Widget _historyPanel(List<Map<String, dynamic>> readyRows) {
     final readyIds = {for (final row in readyRows) _tradeId(row)};
-    final past = _history.where((row) {
+    final query = (_historyQuery.trim().isNotEmpty ? _historyQuery : _pairQuery)
+        .trim()
+        .toUpperCase();
+    final saved = _history.where((row) {
       if (!_isWatchedExnessSymbol(row)) return false;
       final id = row['id']?.toString() ?? _tradeId(row);
       if (readyIds.contains(id)) return false;
       if (!_deskEnabled(row)) return false;
-      if (!_isHome && (row['style']?.toString() ?? 'liquidity') != widget.style)
+      if (!_isHome && (row['style']?.toString() ?? 'liquidity') != widget.style) {
         return false;
+      }
       return true;
+    }).toList();
+    final past = saved.where((row) {
+      if (query.isEmpty) return true;
+      final symbol = row['instrument_id']?.toString().toUpperCase() ?? '';
+      final action = row['action']?.toString().toUpperCase() ?? '';
+      final style = (row['style_label'] ?? row['style'] ?? '')
+          .toString()
+          .toUpperCase();
+      return symbol.contains(query) ||
+          action.contains(query) ||
+          style.contains(query);
     }).toList();
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
-      initiallyExpanded: false,
+      initiallyExpanded: query.isNotEmpty,
       title: Text(
         'Signal history · ${past.length}',
         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
       ),
       subtitle: const Text(
-        'Old Exness-listed tickets stay here after they leave Ready. Delisted pairs are removed.',
+        'Saved until you clear history. Search any pair, side, or desk.',
         style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
       ),
       children: [
+        TextField(
+          onChanged: (value) => setState(() => _historyQuery = value),
+          style: const TextStyle(fontSize: 13),
+          decoration: InputDecoration(
+            hintText: 'Search history (e.g. USDZAR, BUY, gold)',
+            isDense: true,
+            filled: true,
+            fillColor: const Color(0xFF0A1A2A),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            prefixIcon: const Icon(Icons.search, size: 18),
+            suffixIcon: _historyQuery.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear search',
+                    onPressed: () => setState(() => _historyQuery = ''),
+                    icon: const Icon(Icons.close, size: 16),
+                  ),
+          ),
+        ),
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton(
-            onPressed: past.isEmpty ? null : _clearSignalHistory,
+            onPressed: saved.isEmpty ? null : _clearSignalHistory,
             child: const Text('Clear signal history'),
           ),
         ),
-        if (past.isEmpty)
+        if (saved.isEmpty)
           const Panel(
             child: Text(
               'No removed signals yet. Ready tickets are saved here when they expire, clear, or get placed.',
             ),
           )
+        else if (past.isEmpty)
+          const Panel(child: Text('No saved signals match that search.'))
         else
-          for (final row in past.take(40)) _historyCard(row),
+          for (final row in past) _historyCard(row),
       ],
     );
   }
@@ -2933,7 +2970,10 @@ class _HomePageState extends State<HomePage> {
     final action = row['action']?.toString();
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: Panel(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _openSignal(row),
+        child: Panel(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2992,6 +3032,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ],
+        ),
         ),
       ),
     );
