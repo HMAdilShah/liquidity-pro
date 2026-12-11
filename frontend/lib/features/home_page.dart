@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../charts/chart_host.dart';
 import '../core/api_client.dart';
+import '../core/open_link.dart';
 import '../core/widgets.dart';
 import '../notifications/browser_notice.dart';
 
@@ -203,8 +204,8 @@ class _HomePageState extends State<HomePage> {
         // One shared scan avoids competing Yahoo fan-outs and heavy-route throttling.
         // The server returns its metals phase first, then later polls fill in the rest.
         final all = await widget.api.getJson(
-          '/api/observer?style=all&trail=$trail&shadow=$shadow',
-          timeout: const Duration(seconds: 20),
+          '/api/observer?style=all&trail=$trail&shadow=$shadow${_bookParam()}',
+          timeout: const Duration(seconds: 45),
         );
         final comparisonRows = _rows(all);
         comparison = {
@@ -229,7 +230,7 @@ class _HomePageState extends State<HomePage> {
       } else {
         // Desk board is the critical path — never kick a full-universe scan from a desk poll.
         board = await widget.api.getJson(
-          '/api/observer?trail=$trail&style=${widget.style}&shadow=$shadow',
+          '/api/observer?trail=$trail&style=${widget.style}&shadow=$shadow${_bookParam()}',
         );
         if (!mounted || gen != _loadGen) return;
         tradeRows = _rows(board);
@@ -1133,6 +1134,7 @@ class _HomePageState extends State<HomePage> {
       'XRPUSD',
       'LTCUSD',
       'BCHUSD',
+      'SOLUSD',
     };
     if (delisted.contains(id)) return false;
     return true;
@@ -1322,7 +1324,7 @@ class _HomePageState extends State<HomePage> {
   bool _sessionAllows(Map<String, dynamic> row) {
     if (!_isWeekendPkt) return true;
     if (!widget.weekendSession) return false;
-    const weekendSymbols = {'XAUUSD247', 'BTCUSD', 'ETHUSD', 'SOLUSD'};
+    const weekendSymbols = {'XAUUSD247', 'BTCUSD', 'ETHUSD'};
     return weekendSymbols.contains(row['instrument_id']?.toString());
   }
 
@@ -1423,7 +1425,11 @@ class _HomePageState extends State<HomePage> {
         continue;
       }
       if (!_isBehindReadyRow(row)) continue;
-      _keptBehind[id] = Map<String, dynamic>.from(row);
+      final next = Map<String, dynamic>.from(row);
+      final previous = _keptBehind[id];
+      next['dashboard_seen_at'] = previous?['dashboard_seen_at'] ??
+          DateTime.now().toUtc().toIso8601String();
+      _keptBehind[id] = next;
     }
     final after = _keptBehind.keys.toSet();
     if (before.length != after.length || !before.containsAll(after)) {
@@ -1470,7 +1476,7 @@ class _HomePageState extends State<HomePage> {
     for (final row in _orders.where(_isHeldRow)) {
       if (row['early_entry_available'] == true) byId[_tradeId(row)] = row;
     }
-    final held = byId.values.toList();
+    final held = _keepBestPerPair(byId.values.toList());
     held.sort((a, b) {
       DateTime? setupTime(Map<String, dynamic> row) {
         for (final key in const ['setup_time', 'signal_time', 'candle_time']) {
@@ -1506,6 +1512,53 @@ class _HomePageState extends State<HomePage> {
       return rightRate.compareTo(leftRate);
     });
     return held;
+  }
+
+  String _bookParam() {
+    final book = Uri.base.queryParameters['book'];
+    if (book == null || book.trim().isEmpty) return '';
+    return '&book=${Uri.encodeQueryComponent(book.trim())}';
+  }
+
+  double _reliability(Map<String, dynamic> row) {
+    final trust = row['trust_score'] is num ? (row['trust_score'] as num).toDouble() : 0;
+    final win = row['win_rate'] is num ? (row['win_rate'] as num).toDouble() : 0;
+    final valid = row['order_valid'] == true ? 2 : 0;
+    return valid + trust.toDouble() + win.toDouble();
+  }
+
+  List<Map<String, dynamic>> _keepBestPerPair(List<Map<String, dynamic>> rows) {
+    final best = <String, Map<String, dynamic>>{};
+    final counts = <String, int>{};
+    for (final row in rows) {
+      final key = '${row['instrument_id']}:${row['action']}';
+      counts[key] = (counts[key] ?? 0) + 1;
+      final current = best[key];
+      if (current == null || _reliability(row) > _reliability(current)) {
+        best[key] = row;
+      }
+    }
+    return best.entries.map((entry) {
+      final row = Map<String, dynamic>.from(entry.value);
+      if ((counts[entry.key] ?? 0) > 1) row['reliability_label'] = 'More reliable';
+      return row;
+    }).toList();
+  }
+
+  String _dashboardSeenLabel(Map<String, dynamic> row) {
+    final raw = row['dashboard_seen_at']?.toString();
+    final parsed = raw == null || raw.isEmpty ? null : DateTime.tryParse(raw);
+    if (parsed != null) return 'On the dashboard since ${_pktLabel(parsed.toLocal())}';
+    return _appearedLabel(row);
+  }
+
+  Future<void> _clearBehindReady() async {
+    setState(() {
+      _dismissedBehind.addAll(_keptBehind.keys);
+      _keptBehind.clear();
+    });
+    stopReadySound();
+    await _persistBehind();
   }
 
   String _appearedLabel(Map<String, dynamic> row) {
@@ -2205,9 +2258,9 @@ class _HomePageState extends State<HomePage> {
   List<Map<String, dynamic>> _freshReadyRowsFrom(
     Iterable<Map<String, dynamic>> rows,
   ) {
-    final available = rows
-        .where((row) => _showInList(row) && !_needsUpdate(row))
-        .toList();
+    final available = _keepBestPerPair(
+      rows.where((row) => _showInList(row) && !_needsUpdate(row)).toList(),
+    );
     _sortNewestFirst(available);
     return available;
   }
@@ -2267,7 +2320,7 @@ class _HomePageState extends State<HomePage> {
         : _isHome
         ? (_isWeekendPkt
               ? widget.weekendSession
-                    ? 'Home · weekend session: XAUUSD247, BTCUSD, ETHUSD, and SOLUSD.'
+                    ? 'Home · weekend session: XAUUSD247, BTCUSD, and ETHUSD.'
                     : 'Home · weekend session is off.'
               : 'Home · newest ready tickets. Trailing SL/TP stays in the right panel.')
         : (_isWeekendPkt
@@ -2298,6 +2351,26 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
         const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            for (final desk in const [
+              ['focus', 'Desk 1'],
+              ['focus2', 'Desk 2'],
+              ['wide1', 'Desk 3'],
+              ['wide2', 'Desk 4'],
+            ])
+              TextButton(
+                onPressed: () {
+                  final next = Map<String, String>.from(Uri.base.queryParameters);
+                  next['book'] = desk[0];
+                  openLink(Uri.base.replace(queryParameters: next).toString());
+                },
+                child: Text(desk[1]),
+              ),
+          ],
+        ),
         Wrap(
           spacing: 6,
           runSpacing: 4,
@@ -2560,7 +2633,16 @@ class _HomePageState extends State<HomePage> {
               'Stays here until you remove it, or the same ticket moves to Ready.',
               style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
             ),
-            children: [for (final row in gated) _heldCard(row)],
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: _clearBehindReady,
+                  child: const Text('Clear behind ready'),
+                ),
+              ),
+              for (final row in gated) _heldCard(row),
+            ],
           ),
         ],
       ],
@@ -2655,7 +2737,7 @@ class _HomePageState extends State<HomePage> {
           ),
           const SizedBox(height: 3),
           Text(
-            '${row['style_label'] ?? 'Desk'} · desk WR ${_winLabel(row)} · live ${pretty(row['price'])} · ${_appearedLabel(row)}',
+            '${row['style_label'] ?? 'Desk'} · desk WR ${_winLabel(row)} · live ${pretty(row['price'])} · ${_dashboardSeenLabel(row)}',
             style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
           ),
           if (_deliveryLine(row).isNotEmpty) ...[
@@ -2792,6 +2874,16 @@ class _HomePageState extends State<HomePage> {
                   label: actionLabel(action),
                   tone: actionTone(action),
                 ),
+                if (row['unconfirmed_label'] != null)
+                  StatusPill(
+                    label: row['unconfirmed_label'].toString(),
+                    tone: 'wait',
+                  ),
+                if (row['reliability_label'] != null)
+                  StatusPill(
+                    label: row['reliability_label'].toString(),
+                    tone: 'live',
+                  ),
                 if (row['trust_label'] != null || row['trust_score'] != null)
                   StatusPill(
                     label: trustPillLabel(row),
@@ -2803,7 +2895,7 @@ class _HomePageState extends State<HomePage> {
             ),
             const SizedBox(height: 4),
             Text(
-              '${row['style_label'] ?? 'Desk'} · ${_winLabel(row)} · $reason${selected ? ' · chart open' : ''}',
+              '${row['style_label'] ?? 'Desk'} · ${_winLabel(row)} · ${_dashboardSeenLabel(row)} · $reason${selected ? ' · chart open' : ''}',
               style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
             ),
             const SizedBox(height: 6),
@@ -2913,18 +3005,19 @@ class _HomePageState extends State<HomePage> {
           action.contains(query) ||
           style.contains(query);
     }).toList();
-    return ExpansionTile(
-      tilePadding: EdgeInsets.zero,
-      initiallyExpanded: query.isNotEmpty,
-      title: Text(
-        'Signal history · ${past.length}',
-        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
-      ),
-      subtitle: const Text(
-        'Saved until you clear history. Search any pair, side, or desk.',
-        style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const Text(
+          'Signal history',
+          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Saved until you clear history. Search any pair, side, or desk.',
+          style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+        ),
+        const SizedBox(height: 6),
         TextField(
           onChanged: (value) => setState(() => _historyQuery = value),
           style: const TextStyle(fontSize: 13),
@@ -3792,7 +3885,6 @@ class _HomePageState extends State<HomePage> {
       'XAGUSD',
       'BTCUSD',
       'ETHUSD',
-      'SOLUSD',
       'EURUSD',
       'GBPUSD',
       'USDJPY',

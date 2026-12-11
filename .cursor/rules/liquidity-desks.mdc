@@ -1,0 +1,21 @@
+---
+description: LiquidityPro desk rules that stay with this project
+alwaysApply: true
+---
+
+# LiquidityPro desks
+
+Four desks cover the Exness book once each. Do not list a pair on more than one desk.
+
+- Desk 1 `focus` — XAUUSD, XAUUSD247, XAGUSD, XCUUSD, BTCUSD, USDJPY, EURUSD, GBPUSD, XNGUSD, DXY, USOIL. https://liquidity-pro-live.vercel.app/
+- Desk 2 `focus2` — US500 (this is SP500), ETHUSD, AUDNZD, XNIUSD, AMD, INTC, NVDA, TSM, TSLA. https://liquidity-pro-focus.vercel.app/
+- Desk 3 `wide1` and Desk 4 `wide2` split every remaining name. https://liquidity-pro-exotics.vercel.app/ and https://liquidity-pro-stocks.vercel.app/
+- GitHub Pages, one site, pick a desk with `?book=focus`, `focus2`, `wide1`, or `wide2`: https://hmadilshah.github.io/liquidity-pro-webapp/
+
+Do not signal SOLUSD or the dropped names ADA, DOGE, DOT, LINK, BNB, XRP, LTC, BCH, TRX, AVAX, COPPER, DE40, AU200, EU50, USDTRY, EURTRY. ANT is not in this book. Nickel has no Yahoo candle (`NI=F`); do not invent a price.
+
+Ready is on the signal candle. Keep the TP1 late filter: “Price has already reached TP1. This setup is too late to place.” Do not loosen accuracy gates. Broker orders stay manual. First target is 2R. A missing TP3 closes at the last real target. Same-bar stop and target counts as a stop.
+
+Behind ready stays until the user clears it or that ticket becomes Ready, and it shows when it appeared on the dashboard. History stays searchable until Clear signal history. An unconfirmed setup that already reached TP3 stays in Behind ready labeled “Not confirmed yet.” Two signals for the same pair keep the more reliable one. A click anywhere stops the siren.
+
+When Vercel cannot take another deploy, publish `site/` with `scripts/deploy_github_pages.sh`. `site/lib/observer.js` must match `frontend/web/lib/observer.js`.
