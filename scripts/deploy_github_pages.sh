@@ -41,6 +41,7 @@ for name in ("index.html", "404.html"):
 PY
 fi
 touch .nojekyll
+python3 "$root/scripts/build_desk_apps.py" "$work/pages" "$pages_base"
 cp -f index.html 404.html
 
 echo "Cloning $target ..."
@@ -73,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Publish one-book desks, behind-ready times, and click-to-stop alerts."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Publish four desk apps and load prices in the browser."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."

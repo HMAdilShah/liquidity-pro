@@ -2363,6 +2363,12 @@ class _HomePageState extends State<HomePage> {
             ])
               TextButton(
                 onPressed: () {
+                  final path = Uri.base.path;
+                  if (path.contains('/liquidity-pro-webapp')) {
+                    final origin = Uri.base.origin;
+                    openLink('$origin/liquidity-pro-webapp/${desk[0]}/');
+                    return;
+                  }
                   final next = Map<String, String>.from(Uri.base.queryParameters);
                   next['book'] = desk[0];
                   openLink(Uri.base.replace(queryParameters: next).toString());
