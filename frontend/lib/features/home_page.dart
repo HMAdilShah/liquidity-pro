@@ -945,7 +945,7 @@ class _HomePageState extends State<HomePage> {
       _clearedIds.add(id);
       _lastNag.remove(id);
     });
-    _prefsHold?.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+    _prefsHold?.setString(_storeKey('list-cleared-ids'), jsonEncode(_clearedIds.toList()));
     _syncDismissalsToWorker();
   }
 
@@ -1001,7 +1001,7 @@ class _HomePageState extends State<HomePage> {
     _clearedIds
       ..clear()
       ..addAll(keep);
-    _prefsHold?.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+    _prefsHold?.setString(_storeKey('list-cleared-ids'), jsonEncode(_clearedIds.toList()));
   }
 
   DateTime? _setupFromTradeId(String id) {
@@ -1052,7 +1052,7 @@ class _HomePageState extends State<HomePage> {
     _prefsHold = prefs;
     _srShadow = prefs.getBool('sr-shadow-mode') ?? false;
     if (!mounted) return;
-    final raw = prefs.getString('trade-todo');
+    final raw = prefs.getString(_storeKey('trade-todo'));
     if (raw != null && raw.isNotEmpty) {
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
@@ -1061,18 +1061,18 @@ class _HomePageState extends State<HomePage> {
         );
       }
     }
-    final cleared = prefs.getString('list-cleared-at');
+    final cleared = prefs.getString(_storeKey('list-cleared-at'));
     if (cleared != null && cleared.isNotEmpty) {
       _clearedAt = DateTime.tryParse(cleared);
     }
-    final clearedIds = prefs.getString('list-cleared-ids');
+    final clearedIds = prefs.getString(_storeKey('list-cleared-ids'));
     if (clearedIds != null && clearedIds.isNotEmpty) {
       final decoded = jsonDecode(clearedIds);
       if (decoded is List) {
         _clearedIds.addAll(decoded.map((item) => item.toString()));
       }
     }
-    final behindRaw = prefs.getString('behind-ready-kept');
+    final behindRaw = prefs.getString(_storeKey('behind-ready-kept'));
     if (behindRaw != null && behindRaw.isNotEmpty) {
       final decoded = jsonDecode(behindRaw);
       if (decoded is List) {
@@ -1083,7 +1083,7 @@ class _HomePageState extends State<HomePage> {
         }
       }
     }
-    final behindDismissed = prefs.getString('behind-ready-dismissed');
+    final behindDismissed = prefs.getString(_storeKey('behind-ready-dismissed'));
     if (behindDismissed != null && behindDismissed.isNotEmpty) {
       final decoded = jsonDecode(behindDismissed);
       if (decoded is List) {
@@ -1091,7 +1091,7 @@ class _HomePageState extends State<HomePage> {
         _keptBehind.removeWhere((id, _) => _dismissedBehind.contains(id));
       }
     }
-    final historyRaw = prefs.getString('signal-history');
+    final historyRaw = prefs.getString(_storeKey('signal-history'));
     if (historyRaw != null && historyRaw.isNotEmpty) {
       final decoded = jsonDecode(historyRaw);
       if (decoded is List) {
@@ -1103,7 +1103,7 @@ class _HomePageState extends State<HomePage> {
         _history = cleaned;
         // Persist the purge so delisted pairs (e.g. XRPUSD) do not come back.
         if (cleaned.length != decoded.length) {
-          await prefs.setString('signal-history', jsonEncode(cleaned));
+          await prefs.setString(_storeKey('signal-history'), jsonEncode(cleaned));
         }
       }
     }
@@ -1224,7 +1224,7 @@ class _HomePageState extends State<HomePage> {
     }
     if (changed) {
       _prefsHold?.setString(
-        'list-cleared-ids',
+        _storeKey('list-cleared-ids'),
         jsonEncode(_clearedIds.toList()),
       );
       stopReadySound();
@@ -1305,7 +1305,7 @@ class _HomePageState extends State<HomePage> {
     _history = sorted.take(400).toList();
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
-    await prefs.setString('signal-history', jsonEncode(_history));
+    await prefs.setString(_storeKey('signal-history'), jsonEncode(_history));
   }
 
   bool _deskEnabled(Map<String, dynamic> row) {
@@ -1361,8 +1361,8 @@ class _HomePageState extends State<HomePage> {
     });
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
-    await prefs.setString('list-cleared-at', now.toIso8601String());
-    await prefs.setString('list-cleared-ids', jsonEncode(_clearedIds.toList()));
+    await prefs.setString(_storeKey('list-cleared-at'), now.toIso8601String());
+    await prefs.setString(_storeKey('list-cleared-ids'), jsonEncode(_clearedIds.toList()));
     _syncDismissalsToWorker();
   }
 
@@ -1370,7 +1370,7 @@ class _HomePageState extends State<HomePage> {
     setState(() => _history = const []);
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
-    await prefs.setString('signal-history', '[]');
+    await prefs.setString(_storeKey('signal-history'), '[]');
   }
 
   bool _isHeldRow(Map<String, dynamic> row) {
@@ -1441,11 +1441,11 @@ class _HomePageState extends State<HomePage> {
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
     await prefs.setString(
-      'behind-ready-kept',
+      _storeKey('behind-ready-kept'),
       jsonEncode(_keptBehind.values.toList()),
     );
     await prefs.setString(
-      'behind-ready-dismissed',
+      _storeKey('behind-ready-dismissed'),
       jsonEncode(_dismissedBehind.toList()),
     );
   }
@@ -1512,6 +1512,15 @@ class _HomePageState extends State<HomePage> {
       return rightRate.compareTo(leftRate);
     });
     return held;
+  }
+
+  String _storeKey(String name) {
+    final query = Uri.base.queryParameters['book'];
+    if (query != null && query.isNotEmpty) return '$name-$query';
+    final match = RegExp(r'/(focus2|wide1|wide2|focus)(/|$)').firstMatch(Uri.base.path);
+    final book = match?.group(1);
+    if (book == null || book.isEmpty) return name;
+    return '$name-$book';
   }
 
   String _bookParam() {
@@ -1628,7 +1637,7 @@ class _HomePageState extends State<HomePage> {
       _todoStatus.remove(id);
     }
     if (remove.isNotEmpty) {
-      _prefsHold?.setString('trade-todo', jsonEncode(_todoStatus));
+      _prefsHold?.setString(_storeKey('trade-todo'), jsonEncode(_todoStatus));
     }
   }
 
@@ -1641,7 +1650,7 @@ class _HomePageState extends State<HomePage> {
     });
     final prefs = _prefsHold ?? await SharedPreferences.getInstance();
     _prefsHold = prefs;
-    await prefs.setString('trade-todo', jsonEncode(_todoStatus));
+    await prefs.setString(_storeKey('trade-todo'), jsonEncode(_todoStatus));
     _syncDismissalsToWorker();
   }
 
