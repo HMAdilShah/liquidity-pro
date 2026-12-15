@@ -15,7 +15,7 @@ Four desks cover the Exness book once each. Do not list a pair on more than one 
 
 Do not signal SOLUSD, XAUUSD247, or the wide-spread book: platinum, palladium, copper, aluminium, nickel, lead, zinc, gold and silver crosses, ETHBTC, BTCJPY, BTCUSDT, and any pair with DKK, NOK, SEK, PLN, MXN, ZAR, SGD, HKD, ILS, CNH, or THB. Also keep out ADA, DOGE, DOT, LINK, BNB, XRP, LTC, BCH, TRX, AVAX, COPPER, DE40, AU200, EU50, USDTRY, EURTRY. ANT is not in this book. Do not invent a price. A signal's entry is shifted onto the latest spot print. Each installed desk badges only its own icon.
 
-Ready is on the signal candle. Keep the TP1 late filter: “Price has already reached TP1. This setup is too late to place.” Do not loosen accuracy gates. Broker orders stay manual. First target is 2R. A missing TP3 closes at the last real target. Same-bar stop and target counts as a stop.
+Ready is on the 15-minute signal candle, and it must agree with both the 1-hour and the 4-hour trend. Keep the TP1 late filter: “Price has already reached TP1. This setup is too late to place.” Do not loosen accuracy gates. Broker orders stay manual. First target is 2R. A missing TP3 closes at the last real target. Same-bar stop and target counts as a stop.
 
 Behind ready stays until the user clears it or that ticket becomes Ready, and it shows when it appeared on the dashboard. History stays searchable until Clear signal history. An unconfirmed setup that already reached TP3 stays in Behind ready labeled “Not confirmed yet.” Two signals for the same pair keep the more reliable one. A click anywhere stops the siren.
 
