@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Keep stop-entry orders off the 15-minute extreme and score them only after they fill."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Keep each desk's signals on that desk's own pairs."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."
