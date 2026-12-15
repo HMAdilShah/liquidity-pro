@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Keep the price board alive when the stop-entry desk is included."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Signal the nearest liquidity stop on its own, with the other desks."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."
