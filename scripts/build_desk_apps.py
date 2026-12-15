@@ -7,8 +7,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 DESKS = [
-    ("focus", "Desk 1", "Gold, silver, copper, bitcoin, majors, gas, dollar, oil", "#E0B33A", "1"),
-    ("focus2", "Desk 2", "US500, ETH, AUDNZD, nickel, AMD, INTC, NVDA, TSM, TSLA", "#4C8DFF", "2"),
+    ("focus", "Desk 1", "Gold, silver, bitcoin, USDJPY", "#E0B33A", "1"),
+    ("focus2", "Desk 2", "Euro, pound, gas, dollar, oil, US500, ETH, AUDNZD, AMD, INTC, NVDA, TSM, TSLA", "#4C8DFF", "2"),
     ("wide1", "Desk 3", "First half of the rest of the book", "#2EBF8A", "3"),
     ("wide2", "Desk 4", "Second half of the rest of the book", "#F08A3C", "4"),
 ]

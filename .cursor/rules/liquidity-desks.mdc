@@ -7,8 +7,8 @@ alwaysApply: true
 
 Four desks cover the Exness book once each. Do not list a pair on more than one desk.
 
-- Desk 1 `focus` — XAUUSD, XAGUSD, BTCUSD, USDJPY, EURUSD, GBPUSD, XNGUSD, DXY, USOIL. https://hmadilshah.github.io/liquidity-pro-webapp/focus/
-- Desk 2 `focus2` — US500 (this is SP500), ETHUSD, AUDNZD, AMD, INTC, NVDA, TSM, TSLA. https://hmadilshah.github.io/liquidity-pro-webapp/focus2/
+- Desk 1 `focus` — XAUUSD, XAGUSD, BTCUSD, USDJPY. https://hmadilshah.github.io/liquidity-pro-webapp/focus/
+- Desk 2 `focus2` — EURUSD, GBPUSD, XNGUSD, DXY, USOIL, US500 (this is SP500), ETHUSD, AUDNZD, AMD, INTC, NVDA, TSM, TSLA. https://hmadilshah.github.io/liquidity-pro-webapp/focus2/
 - Desk 3 `wide1` — first half of the remaining names. https://hmadilshah.github.io/liquidity-pro-webapp/wide1/
 - Desk 4 `wide2` — second half. https://hmadilshah.github.io/liquidity-pro-webapp/wide2/
 - Each desk is its own installable app, with its own icon. The old `?book=` links open that desk's app. Vercel deployments are disabled, so prices load in the browser.
