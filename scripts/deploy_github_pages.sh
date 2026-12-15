@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Publish four desk apps and load prices in the browser."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Shift signal prices onto the latest cash print and add the stop-entry desk."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."

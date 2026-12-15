@@ -24,6 +24,7 @@ class HomePage extends StatefulWidget {
       'breakout',
       'trendline',
       'position',
+      'stoplevel',
     },
     this.weekendSession = true,
     this.chartVisible = true,
