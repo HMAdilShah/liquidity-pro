@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Place stop-entry orders beyond a reclaimed sweep, with the swept level as the target."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Slow the price relay so a 429 does not blank the desks."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."
