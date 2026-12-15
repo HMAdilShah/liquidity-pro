@@ -7,13 +7,13 @@ alwaysApply: true
 
 Four desks cover the Exness book once each. Do not list a pair on more than one desk.
 
-- Desk 1 `focus` — XAUUSD, XAUUSD247, XAGUSD, XCUUSD, BTCUSD, USDJPY, EURUSD, GBPUSD, XNGUSD, DXY, USOIL. https://hmadilshah.github.io/liquidity-pro-webapp/focus/
-- Desk 2 `focus2` — US500 (this is SP500), ETHUSD, AUDNZD, XNIUSD, AMD, INTC, NVDA, TSM, TSLA. https://hmadilshah.github.io/liquidity-pro-webapp/focus2/
+- Desk 1 `focus` — XAUUSD, XAGUSD, BTCUSD, USDJPY, EURUSD, GBPUSD, XNGUSD, DXY, USOIL. https://hmadilshah.github.io/liquidity-pro-webapp/focus/
+- Desk 2 `focus2` — US500 (this is SP500), ETHUSD, AUDNZD, AMD, INTC, NVDA, TSM, TSLA. https://hmadilshah.github.io/liquidity-pro-webapp/focus2/
 - Desk 3 `wide1` — first half of the remaining names. https://hmadilshah.github.io/liquidity-pro-webapp/wide1/
 - Desk 4 `wide2` — second half. https://hmadilshah.github.io/liquidity-pro-webapp/wide2/
 - Each desk is its own installable app, with its own icon. The old `?book=` links open that desk's app. Vercel deployments are disabled, so prices load in the browser.
 
-Do not signal SOLUSD or the dropped names ADA, DOGE, DOT, LINK, BNB, XRP, LTC, BCH, TRX, AVAX, COPPER, DE40, AU200, EU50, USDTRY, EURTRY. ANT is not in this book. Nickel has no Yahoo candle (`NI=F`); do not invent a price.
+Do not signal SOLUSD, XAUUSD247, or the wide-spread book: platinum, palladium, copper, aluminium, nickel, lead, zinc, gold and silver crosses, ETHBTC, BTCJPY, BTCUSDT, and any pair with DKK, NOK, SEK, PLN, MXN, ZAR, SGD, HKD, ILS, CNH, or THB. Also keep out ADA, DOGE, DOT, LINK, BNB, XRP, LTC, BCH, TRX, AVAX, COPPER, DE40, AU200, EU50, USDTRY, EURTRY. ANT is not in this book. Do not invent a price. A signal's entry is shifted onto the latest spot print. Each installed desk badges only its own icon.
 
 Ready is on the signal candle. Keep the TP1 late filter: “Price has already reached TP1. This setup is too late to place.” Do not loosen accuracy gates. Broker orders stay manual. First target is 2R. A missing TP3 closes at the last real target. Same-bar stop and target counts as a stop.
 

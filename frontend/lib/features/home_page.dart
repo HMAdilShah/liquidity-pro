@@ -1137,7 +1137,47 @@ class _HomePageState extends State<HomePage> {
       'SOLUSD',
     };
     if (delisted.contains(id)) return false;
-    return true;
+    return !_wideSpread(id);
+  }
+
+  bool _wideSpread(String id) {
+    const named = {
+      'XPTUSD',
+      'XPDUSD',
+      'XCUUSD',
+      'XALUSD',
+      'XNIUSD',
+      'XPBUSD',
+      'XZNUSD',
+      'XAUAUD',
+      'XAUEUR',
+      'XAUGBP',
+      'XAGAUD',
+      'XAGEUR',
+      'XAGGBP',
+      'XAUUSD247',
+      'ETHBTC',
+      'BTCJPY',
+      'BTCUSDT',
+    };
+    if (named.contains(id)) return true;
+    const currencies = {
+      'DKK',
+      'NOK',
+      'SEK',
+      'PLN',
+      'MXN',
+      'ZAR',
+      'SGD',
+      'HKD',
+      'ILS',
+      'CNH',
+      'THB',
+    };
+    if (id.length == 6) {
+      return currencies.contains(id.substring(0, 3)) || currencies.contains(id.substring(3));
+    }
+    return false;
   }
 
   Duration _readyWindowFor(Map<String, dynamic> row) {
@@ -1324,7 +1364,7 @@ class _HomePageState extends State<HomePage> {
   bool _sessionAllows(Map<String, dynamic> row) {
     if (!_isWeekendPkt) return true;
     if (!widget.weekendSession) return false;
-    const weekendSymbols = {'XAUUSD247', 'BTCUSD', 'ETHUSD'};
+    const weekendSymbols = {'BTCUSD', 'ETHUSD'};
     return weekendSymbols.contains(row['instrument_id']?.toString());
   }
 
@@ -2235,7 +2275,7 @@ class _HomePageState extends State<HomePage> {
 
   bool _isMetalFocus(Map<String, dynamic> row) {
     if (row['metal_focus'] == true) return true;
-    const metals = {'XAUUSD', 'XAUUSD247', 'XAGUSD'};
+    const metals = {'XAUUSD', 'XAGUSD'};
     return metals.contains(row['instrument_id']?.toString());
   }
 
@@ -2329,7 +2369,7 @@ class _HomePageState extends State<HomePage> {
         : _isHome
         ? (_isWeekendPkt
               ? widget.weekendSession
-                    ? 'Home · weekend session: XAUUSD247, BTCUSD, and ETHUSD.'
+                    ? 'Home · weekend session: BTCUSD and ETHUSD.'
                     : 'Home · weekend session is off.'
               : 'Home · newest ready tickets. Trailing SL/TP stays in the right panel.')
         : (_isWeekendPkt
@@ -3896,7 +3936,6 @@ class _HomePageState extends State<HomePage> {
   Widget _pairGrid(List<Map<String, dynamic>> rows, bool wide) {
     const pin = [
       'XAUUSD',
-      'XAUUSD247',
       'XAGUSD',
       'BTCUSD',
       'ETHUSD',
@@ -3907,8 +3946,6 @@ class _HomePageState extends State<HomePage> {
       'US30',
       'USTEC',
       'US500',
-      'XPDUSD',
-      'XCUUSD',
     ];
     final query = _pairQuery.trim().toUpperCase();
     rows =
