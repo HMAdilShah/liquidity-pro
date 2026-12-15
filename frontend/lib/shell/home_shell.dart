@@ -55,7 +55,7 @@ class _HomeShellState extends State<HomeShell> {
     ('breakout', 'Breakout', 'Compression then displacement'),
     ('trendline', 'Trendline', 'Touch and reclaim with high win rate'),
     ('position', 'Position trades', '3–6 month EMA20 hold'),
-    ('stoplevel', 'Stop entry', 'Enter at the liquidity stop, minimum stop beyond it'),
+    ('stoplevel', 'Stop entry', 'Enter beyond a reclaimed 1-hour or 4-hour sweep'),
   ];
 
   List<(String, String, String)> get _desks => [_homeDesk, ..._strategyDesks];
