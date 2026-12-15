@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Shift signal prices onto the latest cash print and add the stop-entry desk."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Keep the price board alive when the stop-entry desk is included."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."

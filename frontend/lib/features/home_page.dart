@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../charts/chart_host.dart';
 import '../core/api_client.dart';
+import '../core/page_location.dart';
 import '../core/open_link.dart';
 import '../core/widgets.dart';
 import '../notifications/browser_notice.dart';
@@ -1556,18 +1557,23 @@ class _HomePageState extends State<HomePage> {
   }
 
   String _storeKey(String name) {
-    final query = Uri.base.queryParameters['book'];
-    if (query != null && query.isNotEmpty) return '$name-$query';
-    final match = RegExp(r'/(focus2|wide1|wide2|focus)(/|$)').firstMatch(Uri.base.path);
-    final book = match?.group(1);
-    if (book == null || book.isEmpty) return name;
+    final book = _deskBook();
+    if (book.isEmpty) return name;
     return '$name-$book';
   }
 
   String _bookParam() {
-    final book = Uri.base.queryParameters['book'];
-    if (book == null || book.trim().isEmpty) return '';
-    return '&book=${Uri.encodeQueryComponent(book.trim())}';
+    final book = _deskBook();
+    if (book.isEmpty) return '';
+    return '&book=${Uri.encodeQueryComponent(book)}';
+  }
+
+  String _deskBook() {
+    final page = pageLocation();
+    final query = page.queryParameters['book'];
+    if (query != null && query.trim().isNotEmpty) return query.trim();
+    final match = RegExp(r'/(focus2|wide1|wide2|focus)(/|$)').firstMatch(page.path);
+    return match?.group(1) ?? '';
   }
 
   double _reliability(Map<String, dynamic> row) {

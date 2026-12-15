@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import 'page_location.dart';
+
 class ApiException implements Exception {
   ApiException(this.message);
   final String message;
@@ -18,10 +20,11 @@ class LiquidityApi {
 
   Uri _uri(String path) {
     if (kIsWeb) {
-      // Honor <base href> (e.g. /liquidity-pro-webapp/ on GitHub Pages).
+      // The <base href> is the shared site root. Price calls must stay on this
+      // desk's address, where that desk's service worker answers /api/.
       final relative = path.startsWith('/') ? path.substring(1) : path;
-      final resolved = Uri.base.resolve(relative);
-      if (resolved.origin.isNotEmpty && resolved.origin != 'null') return resolved;
+      final resolved = pageLocation().resolve(relative);
+      if (resolved.hasScheme && resolved.host.isNotEmpty) return resolved;
     }
     final root = baseUrl.replaceAll(RegExp(r'/+$'), '');
     return Uri.parse('$root$path');
