@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Keep Desk 1 on gold, silver, bitcoin, and USDJPY."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Place stop-entry orders on a reclaimed 4-hour level."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."
