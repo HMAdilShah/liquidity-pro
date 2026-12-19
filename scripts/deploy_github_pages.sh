@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Place stop-entry orders on a reclaimed 4-hour level."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Add the SMC BOS pullback desk."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."
