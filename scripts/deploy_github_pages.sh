@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Tighten price-action entries and score desks with the ready trend gate."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Keep stop-entry orders on the latest 4-hour swing."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."
