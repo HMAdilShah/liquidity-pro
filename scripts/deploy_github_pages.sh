@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Keep stop-entry orders on the latest 4-hour swing."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Drop Behind ready tickets once they can no longer be placed."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."

@@ -1257,8 +1257,8 @@ class _HomePageState extends State<HomePage> {
       final action = row['action']?.toString();
       if (action != 'BUY' && action != 'SELL') continue;
       if (!_isTimeExpired(row)) continue;
-      // Behind ready is kept until the user removes it or the ticket becomes Ready.
-      if (row['gate'] != null || row['early_entry_available'] == true) continue;
+      if (row['early_entry_available'] == true) continue;
+      if (_isBehindReadyRow(row)) continue;
       if (_keptBehind.containsKey(_tradeId(row))) continue;
       final id = _tradeId(row);
       if (_clearedIds.add(id)) changed = true;
@@ -1434,7 +1434,25 @@ class _HomePageState extends State<HomePage> {
 
   bool _isBehindReadyRow(Map<String, dynamic> row) {
     if (row['early_entry_available'] == true) return false;
-    return _isHeldRow(row);
+    if (!_isHeldRow(row)) return false;
+    return _behindStillOpen(row);
+  }
+
+  /// A held ticket stays only while it can still become a placeable Ready trade.
+  bool _behindStillOpen(Map<String, dynamic> row) {
+    if (row['entry'] == null || row['stop'] == null) return false;
+    if (_isTimeExpired(row)) return false;
+    if (row['unconfirmed_label'] != null) return false;
+    final gate = row['gate']?.toString();
+    if (gate == 'late' || gate == 'expired') return false;
+    final plan = row['plan']?.toString() ?? '';
+    if (plan.contains('too late') ||
+        plan.contains('already reached the stop') ||
+        plan.contains('already reached TP1') ||
+        plan.contains('no longer placeable')) {
+      return false;
+    }
+    return true;
   }
 
   bool _showKeptBehind(Map<String, dynamic> row) {
@@ -1449,6 +1467,7 @@ class _HomePageState extends State<HomePage> {
     if (_dismissedBehind.contains(id)) return false;
     if ((_todoStatus[id] ?? 'open') != 'open') return false;
     if (row['entry'] == null || row['stop'] == null) return false;
+    if (!_behindStillOpen(row)) return false;
     for (final live in _orders) {
       if (_tradeId(live) == id && _showInList(live)) return false;
     }
@@ -1457,6 +1476,13 @@ class _HomePageState extends State<HomePage> {
 
   void _syncKeptBehind(List<Map<String, dynamic>> rows) {
     final before = _keptBehind.keys.toSet();
+    final liveById = <String, Map<String, dynamic>>{
+      for (final row in rows) _tradeId(row): row,
+    };
+    final seenPairs = <String>{
+      for (final row in rows)
+        if (row['instrument_id'] != null) row['instrument_id'].toString(),
+    };
     for (final row in rows) {
       final id = _tradeId(row);
       if (_showInList(row)) {
@@ -1474,6 +1500,16 @@ class _HomePageState extends State<HomePage> {
           DateTime.now().toUtc().toIso8601String();
       _keptBehind[id] = next;
     }
+    _keptBehind.removeWhere((id, kept) {
+      if (_dismissedBehind.contains(id)) return true;
+      final live = liveById[id];
+      if (live != null) return !_isBehindReadyRow(live) || _showInList(live);
+      final pair = kept['instrument_id']?.toString();
+      // Drop it once this pair is on the board and that setup is gone.
+      // A partial scan that has not reached the pair yet leaves it in place.
+      if (pair != null && seenPairs.contains(pair)) return true;
+      return !_behindStillOpen(kept);
+    });
     final after = _keptBehind.keys.toSet();
     if (before.length != after.length || !before.containsAll(after)) {
       unawaited(_persistBehind());
@@ -2693,7 +2729,7 @@ class _HomePageState extends State<HomePage> {
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
             ),
             subtitle: const Text(
-              'Stays here until you remove it, or the same ticket moves to Ready.',
+              'Stays only while the setup can still become Ready. It leaves on its own when that is no longer true.',
               style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
             ),
             children: [

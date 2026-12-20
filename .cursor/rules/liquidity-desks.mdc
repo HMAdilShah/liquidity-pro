@@ -17,6 +17,6 @@ Do not signal SOLUSD, XAUUSD247, or the wide-spread book: platinum, palladium, c
 
 Ready is on the 15-minute signal candle, and it must agree with both the 1-hour and the 4-hour trend. Keep the TP1 late filter: “Price has already reached TP1. This setup is too late to place.” Do not loosen accuracy gates. Broker orders stay manual. First target is 2R. A missing TP3 closes at the last real target. Same-bar stop and target counts as a stop.
 
-Behind ready stays until the user clears it or that ticket becomes Ready, and it shows when it appeared on the dashboard. History stays searchable until Clear signal history. An unconfirmed setup that already reached TP3 stays in Behind ready labeled “Not confirmed yet.” Two signals for the same pair keep the more reliable one. A click anywhere stops the siren.
+Behind ready stays only while that ticket can still become Ready, and it shows when it appeared on the dashboard. It leaves on its own when the setup is gone, the ready window has ended, price has already reached the stop or TP1, or an unconfirmed setup has already reached TP3. History stays searchable until Clear signal history. Two signals for the same pair keep the more reliable one. A click anywhere stops the siren.
 
 When Vercel cannot take another deploy, publish `site/` with `scripts/deploy_github_pages.sh`. `site/lib/observer.js` must match `frontend/web/lib/observer.js`.
