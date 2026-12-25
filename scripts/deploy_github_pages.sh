@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Keep price-action entries on engulfing candles only."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Tighten stop entry and mark position signals."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."

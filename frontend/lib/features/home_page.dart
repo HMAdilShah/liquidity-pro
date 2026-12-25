@@ -3007,6 +3007,8 @@ class _HomePageState extends State<HomePage> {
                     label: row['reliability_label'].toString(),
                     tone: 'live',
                   ),
+                if (row['style']?.toString() == 'position')
+                  const StatusPill(label: 'POSITION', tone: 'live'),
                 if (row['trust_label'] != null || row['trust_score'] != null)
                   StatusPill(
                     label: trustPillLabel(row),
@@ -3217,6 +3219,8 @@ class _HomePageState extends State<HomePage> {
                   label: actionLabel(action),
                   tone: actionTone(action),
                 ),
+                if (row['style']?.toString() == 'position')
+                  const StatusPill(label: 'POSITION', tone: 'live'),
                 StatusPill(
                   label: status.toUpperCase(),
                   tone: status == 'placed' ? 'live' : 'muted',
@@ -3301,10 +3305,14 @@ class _HomePageState extends State<HomePage> {
           border: Border.all(
             color: selected
                 ? const Color(0xFFD4A853)
+                : (row['style']?.toString() == 'position')
+                ? const Color(0xFF7EB6FF)
                 : actionColor.withValues(alpha: 0.85),
-            width: selected ? 2 : 1.4,
+            width: selected || row['style']?.toString() == 'position' ? 2 : 1.4,
           ),
-          color: actionColor.withValues(alpha: 0.08),
+          color: (row['style']?.toString() == 'position')
+              ? const Color(0xFF7EB6FF).withValues(alpha: 0.14)
+              : actionColor.withValues(alpha: 0.08),
         ),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -3385,6 +3393,8 @@ class _HomePageState extends State<HomePage> {
                       children: [
                         if (_isMetalFocus(row))
                           const StatusPill(label: 'METALS', tone: 'live'),
+                        if (row['style']?.toString() == 'position')
+                          const StatusPill(label: 'POSITION', tone: 'live'),
                         StatusPill(
                           label: trustPillLabel(row),
                           tone: trustTone(row['trust_tone']),
