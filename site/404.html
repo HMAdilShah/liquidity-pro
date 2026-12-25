@@ -30,6 +30,38 @@
   <link rel="icon" type="image/png" href="favicon.png"/>
 
   <title>LiquidityPro</title>
+  <script>
+    window.__deskRedirecting = false;
+    (function () {
+      var path = location.pathname;
+      if (/\/(focus2|wide1|wide2|focus)\//.test(path)) return;
+      window.__deskRedirecting = true;
+      var book = (new URLSearchParams(location.search).get("book") || "focus").toLowerCase();
+      var map = { "1": "focus", focus: "focus", focus1: "focus", "2": "focus2", focus2: "focus2", "3": "wide1", wide1: "wide1", exotics: "wide1", "4": "wide2", wide2: "wide2", stocks: "wide2" };
+      var folder = map[book] || "focus";
+      var root = path.replace(/\/index\.html$/, "/");
+      if (!root.endsWith("/")) root += "/";
+      location.replace(root + folder + "/");
+    })();
+    if (window.__deskRedirecting) {
+      // The matching desk app opens next. Do not boot this shared page.
+    } else {
+    window.deskMatch = location.pathname.match(/\/(focus2|wide1|wide2|focus)\//);
+    var deskMatch = window.deskMatch;
+    window.deskBookName = deskMatch ? deskMatch[1] : (new URLSearchParams(location.search).get("book") || "focus");
+    var deskBookName = window.deskBookName;
+    if (deskMatch && !new URLSearchParams(location.search).get("book")) {
+      history.replaceState(null, "", location.pathname + "?book=" + deskBookName + location.hash);
+    }
+    fetch(new URL("api/health?book=" + encodeURIComponent(deskBookName), location.href)).then(function (response) { return response.json(); }).then(function (health) {
+      function applyTitle() {
+        if (health && health.book_label) document.title = health.book_label + " · LiquidityPro";
+      }
+      applyTitle();
+      setInterval(applyTitle, 1500);
+    }).catch(function () {});
+    }
+  </script>
   <link rel="manifest" href="manifest.json">
   <script src="lightweight-charts.standalone.production.js"></script>
   <script src="chart_bridge.js"></script>
@@ -90,6 +122,7 @@
         if (!Context) return;
         if (window.liquidityAlerts._mutedUntil && Date.now() < window.liquidityAlerts._mutedUntil) return;
         var choice = String(name || "siren");
+        if (choice === "mute") return;
         var now = Date.now();
         var id = signalId ? String(signalId) : "";
         if (id) {
@@ -121,9 +154,12 @@
           try { nodes[i].disconnect(); } catch (error) {}
         }
         window.liquidityAlerts._activeNodes = [];
-        // Block echo / SW re-fire for a short window after the user acknowledges.
-        window.liquidityAlerts._mutedUntil = Date.now() + 1500;
-        window.liquidityAlerts._lastSoundAt = Date.now();
+        var now = Date.now();
+        var played = window.liquidityAlerts._playedIds || {};
+        window.liquidityAlerts._playedIds = played;
+        Object.keys(played).forEach(function (id) { played[id] = now + 30 * 60 * 1000; });
+        window.liquidityAlerts._mutedUntil = now + 1500;
+        window.liquidityAlerts._lastSoundAt = now;
       },
       _playTone: function (choice) {
         var audio = window.liquidityAlerts._audio;
@@ -146,6 +182,11 @@
         }
         if (choice === "beep") {
           tone(880, 0, 0.13, "sine", 0.055);
+          return;
+        }
+        if (choice === "short") {
+          tone(988, 0, 0.09, "square", 0.2);
+          tone(1318, 0.13, 0.1, "square", 0.16);
           return;
         }
         if (choice === "bell") {
@@ -219,6 +260,17 @@
           if (registration.active) registration.active.postMessage(message);
         });
         this.armCandleChecks();
+      },
+      placedSides: function (sides) {
+        var message = {
+          type: "placed-sides",
+          sides: String(sides || "").split(",").filter(Boolean)
+        };
+        var controller = navigator.serviceWorker && navigator.serviceWorker.controller;
+        if (controller) controller.postMessage(message);
+        else if ("serviceWorker" in navigator) navigator.serviceWorker.ready.then(function (registration) {
+          if (registration.active) registration.active.postMessage(message);
+        });
       },
       dismiss: function (ids) {
         var message = {
@@ -380,10 +432,15 @@
     // Browsers block AudioContext until a gesture — unlock on first tap/key.
     ["pointerdown", "keydown", "touchstart"].forEach(function (eventName) {
       window.addEventListener(eventName, function unlockOnce() {
+        if (window.liquidityAlerts && window.liquidityAlerts.stopSound) window.liquidityAlerts.stopSound();
         if (window.liquidityAlerts && window.liquidityAlerts.unlockAudio) window.liquidityAlerts.unlockAudio();
       }, { capture: true, passive: true });
     });
     if ("serviceWorker" in navigator) {
+      var deskBook = (location.pathname.match(/\/(focus2|wide1|wide2|focus)(?=\/|$)/) || [])[1] || new URLSearchParams(location.search).get("book") || "";
+      navigator.serviceWorker.ready.then(function (registration) {
+        if (registration.active) registration.active.postMessage({ type: "book", book: deskBook });
+      }).catch(function () {});
       navigator.serviceWorker.addEventListener("message", function (event) {
         if (!event.data) return;
         if (event.data.type === "dismissed" && event.data.id) {
@@ -398,6 +455,8 @@
           return;
         }
         if (event.data.type !== "play-alert" && event.data.type !== "signal-due") return;
+        var mine = (location.pathname.match(/\/(focus2|wide1|wide2|focus)(?=\/|$)/) || [])[1] || "";
+        if (event.data.book && mine && event.data.book !== mine) return;
         // The page plays only after the matching card frame. Never start audio here.
         var ids = event.data.ids || (event.data.id ? [event.data.id] : []);
         if (window.liquidityAlerts && window.liquidityAlerts.queueSignals) {
@@ -413,36 +472,71 @@
       document.body.appendChild(script);
     }
 
-    // Wait for the API service worker before Flutter starts, so /api/* works on GitHub Pages.
+    function workerControlsThisDesk(registration) {
+      var controller = navigator.serviceWorker && navigator.serviceWorker.controller;
+      var scope = registration && registration.scope || "";
+      var desk = (scope.match(/\/(focus2|wide1|wide2|focus)\/?$/) || [])[1] || "";
+      var wanted = window.deskMatch && window.deskMatch[1];
+      return !!(controller && registration && registration.active === controller && desk && desk === wanted);
+    }
+
+    // GitHub has no price API. The service worker answers /api/ for this desk.
+    // Flutter must not start until that worker controls the page, or the
+    // request falls through and GitHub returns 404.
     (async function boot() {
+      if (window.__deskRedirecting) return;
       if (!("serviceWorker" in navigator)) {
         loadFlutter();
         return;
       }
       try {
+        var deskMatch = window.deskMatch;
+        var swScript = new URL("sw.v24.js", document.baseURI).toString();
+        var swScope = new URL("./", deskMatch ? location.href : document.baseURI).href;
         var regs = await navigator.serviceWorker.getRegistrations();
         for (var i = 0; i < regs.length; i += 1) {
           var script = (regs[i].active && regs[i].active.scriptURL) || (regs[i].installing && regs[i].installing.scriptURL) || "";
-          if (script.indexOf("sw.v24.js") === -1) {
-            await regs[i].unregister();
-          }
+          var foreign = script.indexOf("sw.v24.js") === -1;
+          var parent = swScope.indexOf(regs[i].scope) === 0 && regs[i].scope !== swScope;
+          var loose = !/\/(focus2|wide1|wide2|focus)\/?$/.test(regs[i].scope || "");
+          if (foreign || parent || loose) await regs[i].unregister();
         }
-        var registration = await navigator.serviceWorker.register("sw.v24.js", { type: "module", scope: "./" });
+        var registration = await navigator.serviceWorker.register(swScript, { type: "module", scope: swScope, updateViaCache: "none" });
         await navigator.serviceWorker.ready;
-        var controller = navigator.serviceWorker.controller;
-        var currentController = controller && controller.scriptURL.indexOf("sw.v24.js") !== -1;
-        if (!currentController) {
-          if (!sessionStorage.getItem("liquiditypro-sw-v24")) {
-            sessionStorage.setItem("liquiditypro-sw-v24", "1");
+        if (!workerControlsThisDesk(registration)) {
+          await new Promise(function (resolve) {
+            var timer = setTimeout(resolve, 4000);
+            navigator.serviceWorker.addEventListener("controllerchange", function () {
+              clearTimeout(timer);
+              resolve();
+            }, { once: true });
+          });
+        }
+        if (!workerControlsThisDesk(registration)) {
+          var tries = Number(sessionStorage.getItem("liquiditypro-sw-v24") || "0");
+          if (tries < 2) {
+            sessionStorage.setItem("liquiditypro-sw-v24", String(tries + 1));
             location.reload();
             return;
           }
+          var note = document.createElement("p");
+          note.textContent = "The price worker did not start. Quit this desk and open it again.";
+          note.style.cssText = "margin:24px;font:16px sans-serif;";
+          document.body.appendChild(note);
+          return;
         }
+        sessionStorage.removeItem("liquiditypro-sw-v24");
         if (registration && registration.active) {
           if (window.liquidityAlerts && window.liquidityAlerts.forcePing) window.liquidityAlerts.forcePing();
           if (window.liquidityAlerts && window.liquidityAlerts.armCandleChecks) window.liquidityAlerts.armCandleChecks();
         }
-      } catch (error) {}
+      } catch (error) {
+        var failed = document.createElement("p");
+        failed.textContent = "The price worker did not start. Quit this desk and open it again.";
+        failed.style.cssText = "margin:24px;font:16px sans-serif;";
+        document.body.appendChild(failed);
+        return;
+      }
       loadFlutter();
     })();
   </script>

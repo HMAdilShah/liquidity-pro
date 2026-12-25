@@ -10,6 +10,8 @@ void configureReadyAlerts(Set<String> enabled, bool weekendSession, [String soun
 
 void syncAlertDismissals(Set<String> ids) {}
 
+void syncPlacedSides(Set<String> sides) {}
+
 void playReadySound([String name = 'siren', String signalId = '']) {}
 
 String browserAudioState() => 'unsupported';

@@ -31,6 +31,7 @@ class _HomeShellState extends State<HomeShell> {
     'position': true,
     'stoplevel': true,
     'smc': true,
+    'flow': true,
   };
   bool _weekendSession = true;
   bool _chartVisible = true;
@@ -45,6 +46,7 @@ class _HomeShellState extends State<HomeShell> {
     ('chime', 'Chime', 'Two clear notes'),
     ('knock', 'Knock', 'Two soft taps'),
     ('calm', 'Calm', 'A quiet pair of tones'),
+    ('mute', 'Mute', 'No alert sound'),
   ];
 
   static const _homeDesk = ('home', 'Home', 'All enabled desks and symbols');
@@ -58,6 +60,7 @@ class _HomeShellState extends State<HomeShell> {
     ('position', 'Position trades', '3–6 month EMA20 hold'),
     ('stoplevel', 'Stop entry', '4-hour sweep, stop one range past it'),
     ('smc', 'SMC BOS pullback', 'Weekly and daily bias, order-block pullback'),
+    ('flow', 'Large orders', 'Fresh 1–2 hour large-fill imbalance'),
   ];
 
   List<(String, String, String)> get _desks => [_homeDesk, ..._strategyDesks];
@@ -126,7 +129,7 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _setSound(String id) async {
     setState(() => _sound = id);
-    playReadySound(id);
+    if (id != 'mute') playReadySound(id);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('alert-sound', id);
   }
@@ -382,9 +385,9 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ),
             IconButton(
-              tooltip: 'Play this sound',
-              onPressed: () => playReadySound(_sound),
-              icon: const Icon(Icons.volume_up_outlined),
+              tooltip: _sound == 'mute' ? 'Unmute' : 'Mute',
+              onPressed: () => _setSound(_sound == 'mute' ? 'siren' : 'mute'),
+              icon: Icon(_sound == 'mute' ? Icons.volume_off : Icons.volume_up_outlined),
             ),
           ],
         ),
@@ -402,6 +405,7 @@ class _HomeShellState extends State<HomeShell> {
             'position' => 'Position',
             'stoplevel' => 'Stop entry',
             'smc' => 'SMC BOS',
+            'flow' => 'Large orders',
             _ => 'Liquidity',
           }
         : title;

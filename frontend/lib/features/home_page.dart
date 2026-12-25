@@ -27,6 +27,7 @@ class HomePage extends StatefulWidget {
       'position',
       'stoplevel',
       'smc',
+      'flow',
     },
     this.weekendSession = true,
     this.chartVisible = true,
@@ -1038,6 +1039,11 @@ class _HomePageState extends State<HomePage> {
           if (entry.value != 'open' && !trailingIds.contains(entry.key))
             entry.key,
       };
+      final placedSides = <String>{
+        for (final entry in _todoStatus.entries)
+          if (entry.value == 'placed' || entry.value == 'tp2')
+            entry.key.split(':').skip(1).take(2).join(':'),
+      }..removeWhere((side) => side.split(':').length != 2);
       // Trailing tickets that still need revise must keep SW alerts until clicked.
       dismissed.removeWhere(trailingIds.contains);
       for (final id in trailingIds) {
@@ -1047,6 +1053,7 @@ class _HomePageState extends State<HomePage> {
         }
       }
       syncAlertDismissals(dismissed);
+      syncPlacedSides(placedSides);
     });
   }
 
@@ -1385,6 +1392,7 @@ class _HomePageState extends State<HomePage> {
     if (_needsUpdate(row)) {
       return row['entry'] != null && row['stop'] != null;
     }
+    if (_sameSideAlreadyPlaced(row)) return false;
     if (status != 'open') return false;
     if (_clearedIds.contains(id)) return false;
     if (_isTimeExpired(row)) return false;
@@ -1425,6 +1433,7 @@ class _HomePageState extends State<HomePage> {
     if (!_sessionAllows(row)) return false;
     if (_clearedIds.contains(_tradeId(row))) return false;
     if ((_todoStatus[_tradeId(row)] ?? 'open') != 'open') return false;
+    if (_sameSideAlreadyPlaced(row)) return false;
     if (_orderStillValid(row)) return false;
     if (row['projected'] == true) return false;
     if (row['entry'] == null || row['stop'] == null) return false;
@@ -1685,6 +1694,19 @@ class _HomePageState extends State<HomePage> {
     final hour = hour24 % 12 == 0 ? 12 : hour24 % 12;
     final minute = pkt.minute.toString().padLeft(2, '0');
     return '${pkt.day} ${months[pkt.month - 1]}, $hour:$minute $period PKT';
+  }
+
+  bool _sameSideAlreadyPlaced(Map<String, dynamic> row) {
+    final pair = row['instrument_id']?.toString();
+    final side = row['action']?.toString();
+    if (pair == null || (side != 'BUY' && side != 'SELL')) return false;
+    for (final entry in _todoStatus.entries) {
+      if (entry.value != 'placed' && entry.value != 'tp2') continue;
+      final parts = entry.key.split(':');
+      if (parts.length < 3) continue;
+      if (parts[1] == pair && parts[2] == side) return true;
+    }
+    return false;
   }
 
   bool _needsUpdate(Map<String, dynamic> row) {
@@ -2365,14 +2387,16 @@ class _HomePageState extends State<HomePage> {
   }
 
   List<Map<String, dynamic>> _trailingRows() {
-    final rows = _orders.where(_needsUpdate).where((row) {
+    final rows = _orders.where((row) {
+      final status = _todoStatus[_tradeId(row)] ?? 'open';
+      final placed = status == 'placed' || status == 'tp2';
+      if (!_needsUpdate(row) && !placed) return false;
       if (!_deskEnabled(row)) return false;
       if (!_isHome) {
         final style = row['style']?.toString() ?? 'liquidity';
         if (style != widget.style) return false;
       }
       if (!_sessionAllows(row)) return false;
-      final status = _todoStatus[_tradeId(row)] ?? 'open';
       return status != 'rejected';
     }).toList();
     _sortNewestFirst(rows);
@@ -2669,7 +2693,7 @@ class _HomePageState extends State<HomePage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Trailing · revise SL / TP · ${rows.length}',
+          'Placed and trailing · ${rows.length}',
           style: const TextStyle(
             fontSize: 18,
             fontWeight: FontWeight.w800,
@@ -2678,7 +2702,7 @@ class _HomePageState extends State<HomePage> {
         ),
         const SizedBox(height: 2),
         const Text(
-          'Placed tickets that need a stop or target update. Kept apart from newest Ready signals.',
+          'Placed tickets stay here. The same pair and side stays off Ready until this trade needs a trail update, the opposite side appears, or you tap Clear.',
           style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12, height: 1.3),
         ),
         const SizedBox(height: 8),
