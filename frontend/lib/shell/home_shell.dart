@@ -171,8 +171,13 @@ class _HomeShellState extends State<HomeShell> {
     return Scaffold(
       appBar: AppBar(
         title: Text(_desks.firstWhere((desk) => desk.$1 == _style, orElse: () => _homeDesk).$2),
-        actions: const [
-          Padding(
+        actions: [
+          IconButton(
+            tooltip: _sound == 'mute' ? 'Unmute' : 'Mute',
+            onPressed: () => _setSound(_sound == 'mute' ? 'siren' : 'mute'),
+            icon: Icon(_sound == 'mute' ? Icons.volume_off : Icons.volume_up_outlined),
+          ),
+          const Padding(
             padding: EdgeInsets.only(right: 16),
             child: Center(child: Text('Follow the plan. You place the trade.')),
           ),
@@ -264,17 +269,29 @@ class _HomeShellState extends State<HomeShell> {
           const Text('Desks', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 12),
           ...tiles,
-          const SizedBox(height: 16),
-          const Text('Settings', style: TextStyle(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 4),
-          const Text('Turn a desk off and its trades stop. Home still lists every desk that stays on.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
           const SizedBox(height: 8),
-          for (final desk in _strategyDesks) _deskSwitch(desk.$1, desk.$2),
-          _weekendSwitch(),
-          _chartSwitch(),
-          _alwaysOnSwitch(),
-          _soundPicker(),
-          if (kIsWeb) _appDownloads(),
+          Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: const Text('Settings', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: const Text('Desks, weekend, chart, sound', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+              children: [
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('Turn a desk off and its trades stop. Home still lists every desk that stays on.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+                ),
+                const SizedBox(height: 8),
+                for (final desk in _strategyDesks) _deskSwitch(desk.$1, desk.$2),
+                _weekendSwitch(),
+                _chartSwitch(),
+                _alwaysOnSwitch(),
+                _soundPicker(),
+                if (kIsWeb) _appDownloads(),
+              ],
+            ),
+          ),
         ],
       ),
     );
@@ -317,7 +334,7 @@ class _HomeShellState extends State<HomeShell> {
       dense: true,
       contentPadding: EdgeInsets.zero,
       title: Text(compact ? 'Weekend' : 'Weekend session'),
-      subtitle: compact ? null : const Text('Sat–Sun PKT: XAUUSD247, BTC, ETH, SOL only'),
+      subtitle: compact ? null : const Text('Sat–Sun PKT: BTCUSD and ETHUSD only'),
       value: _weekendSession,
       onChanged: _setWeekendSession,
     );

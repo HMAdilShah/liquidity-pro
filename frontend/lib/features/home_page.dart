@@ -967,12 +967,12 @@ class _HomePageState extends State<HomePage> {
     final unavailable = (meta['symbols_unavailable'] as num?)?.toInt() ?? 0;
     final live = (meta['symbols_live'] as num?)?.toInt() ?? 0;
     final total = (meta['symbols_total'] as num?)?.toInt() ?? 0;
-    final gated = (meta['gated_count'] as num?)?.toInt() ?? 0;
+    final held = _heldRows().length;
     if (total > 0 && live == 0 && unavailable > 0) {
       return 'Quotes are still catching up ($unavailable of $total pairs unavailable). Ready tickets appear when a setup clears the accuracy gates.';
     }
-    if (gated > 0) {
-      return 'No fresh trade is ready. $gated setup${gated == 1 ? '' : 's'} sat behind accuracy gates. Open Behind ready below to see which pairs are held and why.';
+    if (held > 0) {
+      return 'No fresh trade is ready. $held setup${held == 1 ? '' : 's'} sat behind accuracy gates. Open Behind ready below to see which pairs are held and why.';
     }
     if (unavailable > 0) {
       return 'No fresh trade is ready. $unavailable pair${unavailable == 1 ? '' : 's'} still catching quotes; others have no setup that clears the gates.';
@@ -3130,16 +3130,23 @@ class _HomePageState extends State<HomePage> {
           action.contains(query) ||
           style.contains(query);
     }).toList();
-    return Column(
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      initiallyExpanded: false,
+      title: Text(
+        'Signal history · ${saved.length}',
+        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+      ),
+      subtitle: const Text(
+        'Saved until you clear history. Open to search.',
+        style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+      ),
+      children: [
+        Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Text(
-          'Signal history',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
-        ),
-        const SizedBox(height: 4),
-        const Text(
-          'Saved until you clear history. Search any pair, side, or desk.',
+          'Search any pair, side, or desk.',
           style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
         ),
         const SizedBox(height: 6),
@@ -3179,6 +3186,8 @@ class _HomePageState extends State<HomePage> {
           const Panel(child: Text('No saved signals match that search.'))
         else
           for (final row in past) _historyCard(row),
+      ],
+        ),
       ],
     );
   }
@@ -3986,16 +3995,19 @@ class _HomePageState extends State<HomePage> {
     final winRate = closed > 0 ? wins / closed : null;
     final avgExpectancy = weight > 0 ? expectancy / weight : null;
     String pct(num? value) => value == null ? '—' : '${(value * 100).toStringAsFixed(1)}%';
-    return Panel(
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      initiallyExpanded: false,
+      title: const Text(
+        'Backtest so far · current rules',
+        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+      ),
+      children: [
+        Panel(
       padding: const EdgeInsets.all(10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'Backtest so far · current rules',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
-          ),
-          const SizedBox(height: 4),
           Text(
             'Walk-forward on the loaded candles. Win rate ${pct(winRate)} on $closed closed trades. Average closed result ${avgExpectancy == null ? '—' : '${avgExpectancy.toStringAsFixed(3)}%'}. First target is 2R.' ,
             style: const TextStyle(color: Color(0xFFC5CED6), fontSize: 12, height: 1.35),
@@ -4008,6 +4020,8 @@ class _HomePageState extends State<HomePage> {
             ),
         ],
       ),
+        ),
+      ],
     );
   }
 
