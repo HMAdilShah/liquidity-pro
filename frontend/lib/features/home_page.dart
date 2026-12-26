@@ -3975,7 +3975,18 @@ class _HomePageState extends State<HomePage> {
       final closed = row['closed_trades'];
       return closed is num && closed > 0;
     }).toList();
-    if (rows.isEmpty) return const SizedBox.shrink();
+    if (rows.isEmpty) {
+      if (_board?['position_pending'] == true) {
+        return const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text(
+            'Position stats are still loading.',
+            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+          ),
+        );
+      }
+      return const SizedBox.shrink();
+    }
     var closed = 0;
     var wins = 0.0;
     var expectancy = 0.0;
@@ -4011,6 +4022,13 @@ class _HomePageState extends State<HomePage> {
             'Walk-forward on the loaded candles. Win rate ${pct(winRate)} on $closed closed trades. Average closed result ${avgExpectancy == null ? '—' : '${avgExpectancy.toStringAsFixed(3)}%'}. First target is 2R.' ,
             style: const TextStyle(color: Color(0xFFC5CED6), fontSize: 12, height: 1.35),
           ),
+          if (_board?['position_pending'] == true) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Position stats are still loading.',
+              style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12),
+            ),
+          ],
           const SizedBox(height: 6),
           for (final row in rows)
             Text(
@@ -4112,7 +4130,7 @@ class _HomePageState extends State<HomePage> {
           decoration: InputDecoration(
             hintText: homeScope
                 ? 'Search ready tickets'
-                : 'Search pairs (e.g. EUR, GOLD, SOL)',
+                : 'Search pairs (e.g. EUR, GOLD, BTC)',
             isDense: true,
             filled: true,
             fillColor: const Color(0xFF0A1A2A),

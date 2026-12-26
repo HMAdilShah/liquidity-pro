@@ -55,7 +55,7 @@ class _HomeShellState extends State<HomeShell> {
     ('price', 'Price action', 'Engulfing after a push'),
     ('swing', 'Swing trades', 'Pullback to the trend swing'),
     ('breakout', 'Breakout', 'Compression then displacement'),
-    ('trendline', 'Trendline', 'Touch and reclaim with high win rate'),
+    ('trendline', 'Trendline', 'Touch and reclaim'),
     ('position', 'Position trades', '3–6 month EMA20 hold'),
     ('stoplevel', 'Stop entry', '4-hour sweep, stop one range past it'),
     ('smc', 'SMC BOS pullback', 'Weekly and daily bias, order-block pullback'),

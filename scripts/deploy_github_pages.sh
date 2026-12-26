@@ -74,6 +74,6 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Turn Large orders off because Home cannot keep the fill window."
+git -c user.name="Cursor Agent" -c user.email="cursoragent@cursor.com" commit -m "Load weekend crypto first and show measured desk trust."
 GIT_TERMINAL_PROMPT=0 git push origin HEAD:main
 echo "Published. Open https://hmadilshah.github.io/liquidity-pro-webapp/ (Pages can take a minute)."
