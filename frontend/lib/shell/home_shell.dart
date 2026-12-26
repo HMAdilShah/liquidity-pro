@@ -31,7 +31,6 @@ class _HomeShellState extends State<HomeShell> {
     'position': true,
     'stoplevel': true,
     'smc': true,
-    'flow': true,
   };
   bool _weekendSession = true;
   bool _chartVisible = true;
@@ -60,7 +59,6 @@ class _HomeShellState extends State<HomeShell> {
     ('position', 'Position trades', '3–6 month EMA20 hold'),
     ('stoplevel', 'Stop entry', '4-hour sweep, stop one range past it'),
     ('smc', 'SMC BOS pullback', 'Weekly and daily bias, order-block pullback'),
-    ('flow', 'Large orders', 'Fresh 1–2 hour large-fill imbalance'),
   ];
 
   List<(String, String, String)> get _desks => [_homeDesk, ..._strategyDesks];
@@ -422,7 +420,6 @@ class _HomeShellState extends State<HomeShell> {
             'position' => 'Position',
             'stoplevel' => 'Stop entry',
             'smc' => 'SMC BOS',
-            'flow' => 'Large orders',
             _ => 'Liquidity',
           }
         : title;
