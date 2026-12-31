@@ -1,9 +1,9 @@
 {
-    "id": "/wide1/",
+    "id": "/liquidity-pro-webapp/wide1/",
     "name": "LiquidityPro Desk 3",
     "short_name": "Desk 3",
-    "start_url": "/wide1/",
-    "scope": "/wide1/",
+    "start_url": "/liquidity-pro-webapp/wide1/",
+    "scope": "/liquidity-pro-webapp/wide1/",
     "display": "standalone",
     "background_color": "#0B0E11",
     "theme_color": "#2EBF8A",

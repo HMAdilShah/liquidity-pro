@@ -2,6 +2,7 @@
 """Write four installable desk apps and their icons into a built site folder."""
 
 import sys
+import shutil
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -70,9 +71,25 @@ def write_desks(site, base):
         base += "/"
     root = (site / "index.html").read_text(encoding="utf-8")
     write_icons(site)
+    desk_names = {"focus", "focus2", "wide1", "wide2"}
+    shared_files = [
+        path for path in site.iterdir()
+        if path.is_file() and path.name not in {"index.html", "404.html"}
+    ]
+    shared_dirs = [
+        path for path in site.iterdir()
+        if path.is_dir() and path.name not in desk_names and path.name != ".git"
+    ]
     for book, name, note, color, _digit in DESKS:
         folder = site / book
         folder.mkdir(parents=True, exist_ok=True)
+        for path in shared_files:
+            shutil.copy2(path, folder / path.name)
+        for path in shared_dirs:
+            target = folder / path.name
+            if target.exists():
+                shutil.rmtree(target)
+            shutil.copytree(path, target)
         page = root
         page = page.replace('content="liquidity_pro"', 'content="%s"' % name)
         page = page.replace("<title>LiquidityPro</title>", "<title>LiquidityPro %s</title>" % name)

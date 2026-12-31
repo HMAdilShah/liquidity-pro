@@ -1,9 +1,9 @@
 {
-    "id": "/focus2/",
+    "id": "/liquidity-pro-webapp/focus2/",
     "name": "LiquidityPro Desk 2",
     "short_name": "Desk 2",
-    "start_url": "/focus2/",
-    "scope": "/focus2/",
+    "start_url": "/liquidity-pro-webapp/focus2/",
+    "scope": "/liquidity-pro-webapp/focus2/",
     "display": "standalone",
     "background_color": "#0B0E11",
     "theme_color": "#4C8DFF",

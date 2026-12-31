@@ -14,7 +14,7 @@
     This is a placeholder for base href that will be replaced by the value of
     the `--base-href` argument provided to `flutter build`.
   -->
-  <base href="/">
+  <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
@@ -27,7 +27,7 @@
   <link rel="apple-touch-icon" href="icons/desk-wide2-192.png">
 
   <!-- Favicon -->
-  <link rel="icon" type="image/png" href="/wide2/favicon.png"/>
+  <link rel="icon" type="image/png" href="/liquidity-pro-webapp/wide2/favicon.png"/>
 
   <title>LiquidityPro Desk 4</title>
   <script>
@@ -62,7 +62,7 @@
     }).catch(function () {});
     }
   </script>
-  <link rel="manifest" href="/wide2/manifest.webmanifest">
+  <link rel="manifest" href="/liquidity-pro-webapp/wide2/manifest.webmanifest">
   <script src="lightweight-charts.standalone.production.js"></script>
   <script src="chart_bridge.js"></script>
 </head>
@@ -247,12 +247,13 @@
       },
       _lastPing: 0,
       _candleTimer: null,
-      configure: function (enabled, weekendSession, sound) {
+      configure: function (enabled, weekendSession, sound, trendlineTf) {
         var message = {
           type: "configure",
           enabled: String(enabled || "").split(",").filter(Boolean),
           weekendSession: Boolean(weekendSession),
-          sound: String(sound || "siren")
+          sound: String(sound || "siren"),
+          trendlineTf: String(trendlineTf || "M15")
         };
         var controller = navigator.serviceWorker && navigator.serviceWorker.controller;
         if (controller) controller.postMessage(message);
@@ -540,5 +541,6 @@
       loadFlutter();
     })();
   </script>
+  <script src="pair_dashboard.js"></script>
 </body>
 </html>
