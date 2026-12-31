@@ -22,6 +22,8 @@ const types = {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || "/", `http://127.0.0.1:${port}`);
+    const deskApi = url.pathname.match(/^\/(?:focus2|wide1|wide2|focus)(\/api\/.*)$/);
+    if (deskApi) url.pathname = deskApi[1];
     if (url.pathname.startsWith("/api/")) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);

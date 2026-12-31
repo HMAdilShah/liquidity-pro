@@ -11,7 +11,7 @@ extension type LiquidityAlerts._(JSObject _) implements JSObject {
   external JSPromise<JSString> enable();
   external JSString permission();
   external void ping();
-  external void configure(JSString enabled, JSBoolean weekendSession, [JSString? sound]);
+  external void configure(JSString enabled, JSBoolean weekendSession, [JSString? sound, JSString? trendlineTf]);
   external void dismiss(JSString ids);
   external void placedSides(JSString sides);
   external void sound(JSString name, JSString signalId);
@@ -51,8 +51,8 @@ void pingAlertWorker() {
   liquidityAlerts?.ping();
 }
 
-void configureReadyAlerts(Set<String> enabled, bool weekendSession, [String sound = 'siren']) {
-  liquidityAlerts?.configure(enabled.join(',').toJS, weekendSession.toJS, sound.toJS);
+void configureReadyAlerts(Set<String> enabled, bool weekendSession, [String sound = 'siren', String trendlineTf = 'M15']) {
+  liquidityAlerts?.configure(enabled.join(',').toJS, weekendSession.toJS, sound.toJS, trendlineTf.toJS);
 }
 
 void syncAlertDismissals(Set<String> ids) {

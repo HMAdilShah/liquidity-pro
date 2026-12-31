@@ -31,6 +31,7 @@ class HomePage extends StatefulWidget {
     this.weekendSession = true,
     this.chartVisible = true,
     this.alertSound = 'siren',
+    this.trendlineTf = 'M15',
   });
 
   final LiquidityApi api;
@@ -40,6 +41,7 @@ class HomePage extends StatefulWidget {
   final bool weekendSession;
   final bool chartVisible;
   final String alertSound;
+  final String trendlineTf;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -109,6 +111,7 @@ class _HomePageState extends State<HomePage> {
       widget.enabled,
       widget.weekendSession,
       widget.alertSound,
+      widget.trendlineTf,
     );
     listenAlertDismissals(_onWorkerDismiss);
     listenWorkerSignals(_onWorkerSignals);
@@ -143,12 +146,17 @@ class _HomePageState extends State<HomePage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.enabled != widget.enabled ||
         oldWidget.weekendSession != widget.weekendSession ||
-        oldWidget.alertSound != widget.alertSound) {
+        oldWidget.alertSound != widget.alertSound ||
+        oldWidget.trendlineTf != widget.trendlineTf) {
       configureReadyAlerts(
         widget.enabled,
         widget.weekendSession,
         widget.alertSound,
+        widget.trendlineTf,
       );
+    }
+    if (oldWidget.trendlineTf != widget.trendlineTf) {
+      _load(force: true);
     }
     if (oldWidget.weekendSession != widget.weekendSession) {
       _selected = null;
@@ -207,7 +215,7 @@ class _HomePageState extends State<HomePage> {
         // One shared scan avoids competing Yahoo fan-outs and heavy-route throttling.
         // The server returns its metals phase first, then later polls fill in the rest.
         final all = await widget.api.getJson(
-          '/api/observer?style=all&trail=$trail&shadow=$shadow${_bookParam()}',
+          '/api/observer?style=all&trail=$trail&shadow=$shadow&tl_tf=${widget.trendlineTf}${_bookParam()}',
           timeout: const Duration(seconds: 45),
         );
         final comparisonRows = _rows(all);
@@ -233,7 +241,7 @@ class _HomePageState extends State<HomePage> {
       } else {
         // Desk board is the critical path — never kick a full-universe scan from a desk poll.
         board = await widget.api.getJson(
-          '/api/observer?trail=$trail&style=${widget.style}&shadow=$shadow${_bookParam()}',
+          '/api/observer?trail=$trail&style=${widget.style}&shadow=$shadow&tl_tf=${widget.trendlineTf}${_bookParam()}',
         );
         if (!mounted || gen != _loadGen) return;
         tradeRows = _rows(board);
@@ -435,10 +443,14 @@ class _HomePageState extends State<HomePage> {
     final shouldReloadChart =
         force || _chart == null || chartKey != _lastChartKey || gen % 3 == 1;
     if (!shouldReloadChart) return;
-    final timeframe = chartStyle == 'position' ? 'D1' : 'M15';
+    final timeframe = chartStyle == 'position'
+        ? 'D1'
+        : chartStyle == 'trendline'
+            ? widget.trendlineTf
+            : 'M15';
     try {
       final chart = await widget.api.getJson(
-        '/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle',
+        '/api/observer/$preferred?timeframe=$timeframe&trail=$trail&style=$chartStyle&tl_tf=${widget.trendlineTf}',
       );
       if (!mounted || gen != _loadGen) return;
       _lastChartKey = chartKey;
@@ -546,7 +558,12 @@ class _HomePageState extends State<HomePage> {
       }
       final result = await widget.api.postJson('/api/backtests', {
         'instrument_id': id,
-        'timeframe': backtestStyle == 'position' ? 'D1' : 'M15',
+        'timeframe': backtestStyle == 'position'
+            ? 'D1'
+            : backtestStyle == 'trendline'
+                ? widget.trendlineTf
+                : 'M15',
+        'tl_tf': widget.trendlineTf,
         'spread': 0,
         'slippage': 0,
         'trail': _trail,
@@ -1189,16 +1206,40 @@ class _HomePageState extends State<HomePage> {
     return false;
   }
 
+  Duration _trendlineClose() {
+    switch (widget.trendlineTf) {
+      case 'M5':
+        return const Duration(minutes: 5);
+      case 'M30':
+        return const Duration(minutes: 30);
+      case 'H1':
+        return const Duration(hours: 1);
+      case 'H4':
+        return const Duration(hours: 4);
+      case 'D1':
+        return const Duration(days: 1);
+      default:
+        return const Duration(minutes: 15);
+    }
+  }
+
   Duration _readyWindowFor(Map<String, dynamic> row) {
-    return (row['style']?.toString() ?? '') == 'position'
-        ? _positionReadyWindow
-        : _readyWindow;
+    final style = row['style']?.toString() ?? '';
+    if (style == 'position' || (style == 'trendline' && widget.trendlineTf == 'D1')) {
+      return _positionReadyWindow;
+    }
+    if (style == 'trendline') {
+      final scaled = _trendlineClose() * 5;
+      return scaled > _readyWindow ? scaled : _readyWindow;
+    }
+    return _readyWindow;
   }
 
   Duration _candleCloseFor(Map<String, dynamic> row) {
-    return (row['style']?.toString() ?? '') == 'position'
-        ? const Duration(days: 1)
-        : const Duration(minutes: 15);
+    final style = row['style']?.toString() ?? '';
+    if (style == 'position') return const Duration(days: 1);
+    if (style == 'trendline') return _trendlineClose();
+    return const Duration(minutes: 15);
   }
 
   bool _isManageUpdate(Map<String, dynamic> row) {

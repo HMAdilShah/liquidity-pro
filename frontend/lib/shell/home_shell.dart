@@ -37,6 +37,8 @@ class _HomeShellState extends State<HomeShell> {
   bool _alwaysOn = false;
   String _watchNote = '';
   String _sound = 'siren';
+  String _trendlineTf = 'M15';
+  static const _trendlineFrames = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
 
   static const _sounds = [
     ('siren', 'Siren', 'Long airport-style danger alarm'),
@@ -55,7 +57,7 @@ class _HomeShellState extends State<HomeShell> {
     ('price', 'Price action', 'Engulfing after a push'),
     ('swing', 'Swing trades', 'Pullback to the trend swing'),
     ('breakout', 'Breakout', 'Compression then displacement'),
-    ('trendline', 'Trendline', 'Touch and reclaim'),
+    ('trendline', 'Trendline', 'Close through the pivot line'),
     ('position', 'Position trades', '3–6 month EMA20 hold'),
     ('stoplevel', 'Stop entry', '4-hour sweep, stop one range past it'),
     ('smc', 'SMC BOS pullback', 'Weekly and daily bias, order-block pullback'),
@@ -78,6 +80,8 @@ class _HomeShellState extends State<HomeShell> {
     _weekendSession = prefs.getBool('weekend-session') ?? true;
     _chartVisible = prefs.getBool('chart-visible') ?? true;
     _alwaysOn = prefs.getBool('always-on-watch') ?? false;
+    final savedTf = prefs.getString('trendline-tf');
+    if (savedTf != null && _trendlineFrames.contains(savedTf)) _trendlineTf = savedTf;
     final raw = prefs.getString('desk-enabled');
     if (!mounted) return;
     if (raw == null || raw.isEmpty) {
@@ -192,6 +196,7 @@ class _HomeShellState extends State<HomeShell> {
               weekendSession: _weekendSession,
               chartVisible: _chartVisible,
               alertSound: _sound,
+              trendlineTf: _trendlineTf,
               onStyle: (value) => setState(() => _style = value),
             ),
           );
@@ -250,6 +255,7 @@ class _HomeShellState extends State<HomeShell> {
                   _chartSwitch(compact: true),
                   _alwaysOnSwitch(compact: true),
                   _soundPicker(),
+                  _trendlineFramePicker(),
                   if (kIsWeb) _appDownloads(),
                 ],
               ),
@@ -286,6 +292,7 @@ class _HomeShellState extends State<HomeShell> {
                 _chartSwitch(),
                 _alwaysOnSwitch(),
                 _soundPicker(),
+                _trendlineFramePicker(),
                 if (kIsWeb) _appDownloads(),
               ],
             ),
@@ -407,6 +414,37 @@ class _HomeShellState extends State<HomeShell> {
           ],
         ),
       ],
+    );
+  }
+
+  Future<void> _setTrendlineTf(String value) async {
+    setState(() => _trendlineTf = value);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('trendline-tf', value);
+  }
+
+  Widget _trendlineFramePicker() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Trendline timeframe', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+          const SizedBox(height: 2),
+          const Text('Trendline signals use this chart. Other desks stay on their own timeframe.', style: TextStyle(color: Color(0xFF8B98A5), fontSize: 12)),
+          DropdownButton<String>(
+            isExpanded: true,
+            value: _trendlineTf,
+            items: [
+              for (final frame in _trendlineFrames)
+                DropdownMenuItem(value: frame, child: Text(frame == 'D1' ? 'Daily' : frame == 'H1' ? '1 hour' : frame == 'H4' ? '4 hour' : frame == 'M5' ? '5 min' : frame == 'M30' ? '30 min' : '15 min')),
+            ],
+            onChanged: (value) {
+              if (value != null) _setTrendlineTf(value);
+            },
+          ),
+        ],
+      ),
     );
   }
 

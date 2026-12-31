@@ -6,7 +6,7 @@ String alertPermission() => 'unsupported';
 
 void pingAlertWorker() {}
 
-void configureReadyAlerts(Set<String> enabled, bool weekendSession, [String sound = 'siren']) {}
+void configureReadyAlerts(Set<String> enabled, bool weekendSession, [String sound = 'siren', String trendlineTf = 'M15']) {}
 
 void syncAlertDismissals(Set<String> ids) {}
 
