@@ -3961,7 +3961,11 @@ class _HomePageState extends State<HomePage> {
         const <String, dynamic>{};
     final symbol = chart['instrument_id']?.toString() ?? '';
     final vendor = quote['vendor_symbol']?.toString() ?? 'Yahoo Finance';
-    final desk = chart['ticket_style']?.toString() ?? '';
+    final desk =
+        chart['ticket_style']?.toString() ??
+        chart['style_label']?.toString() ??
+        '';
+    final timeframe = chart['timeframe']?.toString() ?? '';
     return SizedBox(
       height: 420,
       child: Panel(
@@ -3970,11 +3974,11 @@ class _HomePageState extends State<HomePage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '$symbol · $desk',
+              '$symbol · $desk${timeframe.isEmpty ? '' : ' · $timeframe'}',
               style: const TextStyle(fontWeight: FontWeight.w700),
             ),
             Text(
-              'Yahoo Finance $vendor public price — not the Exness quote',
+              'Yahoo Finance $vendor public price · ${quote['status'] ?? 'unknown'} · not the Exness quote',
               style: const TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
             ),
             if (quote['note'] != null)
