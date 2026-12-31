@@ -32,6 +32,7 @@ class HomePage extends StatefulWidget {
     this.chartVisible = true,
     this.alertSound = 'siren',
     this.trendlineTf = 'M15',
+    this.pairSignal,
   });
 
   final LiquidityApi api;
@@ -42,6 +43,7 @@ class HomePage extends StatefulWidget {
   final bool chartVisible;
   final String alertSound;
   final String trendlineTf;
+  final Map<String, dynamic>? pairSignal;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -168,6 +170,20 @@ class _HomePageState extends State<HomePage> {
       if (!widget.chartVisible) {
         _chart = null;
       } else {
+        _load(force: true);
+      }
+    }
+    if (oldWidget.pairSignal != widget.pairSignal &&
+        widget.pairSignal != null) {
+      final pair = Map<String, dynamic>.from(widget.pairSignal!);
+      final id = pair['instrument_id']?.toString();
+      if (id != null) {
+        setState(() {
+          _selected = id;
+          _openSymbol = id;
+          _pinnedSignal = pair;
+          _chart = null;
+        });
         _load(force: true);
       }
     }
@@ -471,7 +487,9 @@ class _HomePageState extends State<HomePage> {
           'tp1': tp1,
           'tp2': tp2,
           'tp3': tp3,
-          'order_valid': true,
+          'order_valid': chartTrade['order_valid'] == true ||
+              chartTrade['action'] == 'BUY' ||
+              chartTrade['action'] == 'SELL',
           'levels': {
             'entry': entry,
             'stop': stop,
@@ -2058,18 +2076,24 @@ class _HomePageState extends State<HomePage> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(flex: 3, child: ListView(children: [tickets])),
+                  Expanded(
+                    flex: 3,
+                    child: ListView(
+                      children: [
+                        if (widget.chartVisible) chart,
+                        if (widget.chartVisible) const SizedBox(height: 10),
+                        details,
+                      ],
+                    ),
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     flex: 2,
                     child: ListView(
                       children: [
+                        tickets,
+                        const SizedBox(height: 10),
                         trailing,
-                        if (widget.chartVisible) ...[
-                          const SizedBox(height: 10),
-                          chart,
-                        ],
-                        details,
                       ],
                     ),
                   ),

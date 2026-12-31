@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -39,6 +40,11 @@ class _HomeShellState extends State<HomeShell> {
   String _sound = 'siren';
   String _trendlineTf = 'M15';
   static const _trendlineFrames = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+  String _navMode = 'desks';
+  String _pairQuery = '';
+  List<Map<String, dynamic>> _pairRows = const [];
+  Map<String, dynamic>? _pairSignal;
+  Timer? _pairRefresh;
 
   static const _sounds = [
     ('siren', 'Siren', 'Long airport-style danger alarm'),
@@ -69,6 +75,41 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     _loadEnabled();
+    _loadPairRadar();
+    _pairRefresh = Timer.periodic(const Duration(seconds: 8), (_) => _loadPairRadar());
+  }
+
+  @override
+  void dispose() {
+    _pairRefresh?.cancel();
+    super.dispose();
+  }
+
+  String get _pairBookParam {
+    final match = RegExp(r'/(focus2|wide1|wide2|focus)(/|$)').firstMatch(Uri.base.path);
+    final book = match?.group(1);
+    return book == null ? '' : '&book=$book';
+  }
+
+  Future<void> _loadPairRadar() async {
+    try {
+      final api = LiquidityApi(widget.baseUrl);
+      final data = await api.getJson(
+        '/api/observer?style=all&trail=1&shadow=0&tl_tf=$_trendlineTf$_pairBookParam',
+        timeout: const Duration(seconds: 30),
+      );
+      final rows = ((data['rows'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((row) => row.cast<String, dynamic>())
+          .where((row) =>
+              row['instrument_id'] != null &&
+              row['action']?.toString() != 'NO_TRADE')
+          .toList();
+      if (!mounted) return;
+      setState(() => _pairRows = rows);
+    } catch (_) {
+      // Keep the last pair radar visible during a public-price refresh failure.
+    }
   }
 
   Future<void> _loadEnabled() async {
@@ -197,6 +238,7 @@ class _HomeShellState extends State<HomeShell> {
               chartVisible: _chartVisible,
               alertSound: _sound,
               trendlineTf: _trendlineTf,
+              pairSignal: _pairSignal,
               onStyle: (value) => setState(() => _style = value),
             ),
           );
@@ -237,6 +279,11 @@ class _HomeShellState extends State<HomeShell> {
             children: [
               Column(
                 children: [
+                  _navModeTabs(compact: true),
+                  const SizedBox(height: 8),
+                  if (_navMode == 'pairs')
+                    _pairRadar(compact: true)
+                  else
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
@@ -270,10 +317,16 @@ class _HomeShellState extends State<HomeShell> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
         children: [
-          const Text('Desks', style: TextStyle(fontWeight: FontWeight.w700)),
+          _navModeTabs(compact: false),
           const SizedBox(height: 12),
-          ...tiles,
-          const SizedBox(height: 8),
+          if (_navMode == 'pairs')
+            _pairRadar(compact: false)
+          else ...[
+            const Text('Desks', style: TextStyle(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 8),
+            ...tiles,
+            const SizedBox(height: 8),
+          ],
           Theme(
             data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
             child: ExpansionTile(
@@ -299,6 +352,213 @@ class _HomeShellState extends State<HomeShell> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _navModeTabs({required bool compact}) {
+    return SegmentedButton<String>(
+      segments: const [
+        ButtonSegment(
+          value: 'desks',
+          label: Text('Desks'),
+          icon: Icon(Icons.grid_view_outlined, size: 16),
+        ),
+        ButtonSegment(
+          value: 'pairs',
+          label: Text('Pairs'),
+          icon: Icon(Icons.auto_graph, size: 16),
+        ),
+      ],
+      selected: {_navMode},
+      showSelectedIcon: false,
+      onSelectionChanged: (values) {
+        if (values.isEmpty) return;
+        setState(() => _navMode = values.first);
+      },
+      style: ButtonStyle(
+        visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
+      ),
+    );
+  }
+
+  Widget _pairRadar({required bool compact}) {
+    final query = _pairQuery.trim().toUpperCase();
+    final byPair = <String, List<Map<String, dynamic>>>{};
+    for (final row in _pairRows) {
+      final id = row['instrument_id']?.toString();
+      if (id == null || id.isEmpty) continue;
+      if (query.isNotEmpty && !id.contains(query)) continue;
+      final key = id.toUpperCase();
+      byPair.putIfAbsent(key, () => []).add(row);
+    }
+    final pairs = byPair.keys.toList()
+      ..sort((a, b) {
+        int rank(String id) {
+          const pins = ['XAUUSD', 'XAGUSD', 'BTCUSD', 'ETHUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USOIL', 'US500'];
+          final index = pins.indexOf(id);
+          return index < 0 ? 100 : index;
+        }
+        return rank(a).compareTo(rank(b)) == 0
+            ? a.compareTo(b)
+            : rank(a).compareTo(rank(b));
+      });
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'All pair signals',
+          style: TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: compact ? 13 : 15,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Ready, watch, and held signals. Selecting one draws it in the center chart.',
+          style: TextStyle(
+            color: const Color(0xFF8B98A5),
+            fontSize: compact ? 10 : 11,
+            height: 1.25,
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          onChanged: (value) => setState(() => _pairQuery = value),
+          style: const TextStyle(fontSize: 12),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Search pair',
+            prefixIcon: const Icon(Icons.search, size: 16),
+            filled: true,
+            fillColor: const Color(0xFF0A1A2A),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (_pairRows.isEmpty)
+          const Text(
+            'Scanning public pairs…',
+            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+          )
+        else if (pairs.isEmpty)
+          const Text(
+            'No pair matches that search.',
+            style: TextStyle(color: Color(0xFF8B98A5), fontSize: 11),
+          )
+        else
+          ...pairs.take(compact ? 30 : 80).map((pair) {
+            final signals = byPair[pair]!.toList();
+            final readyCount = signals.where((row) =>
+                row['order_valid'] == true &&
+                (row['action'] == 'BUY' || row['action'] == 'SELL')).length;
+            final unique = <String, Map<String, dynamic>>{};
+            for (final row in signals) {
+              final key =
+                  '${row['style']}:${row['action']}:${row['setup_time'] ?? row['candle_time'] ?? row['entry']}';
+              unique[key] = row;
+            }
+            final list = unique.values.toList()
+              ..sort((a, b) {
+                int rank(Map<String, dynamic> row) {
+                  if (row['order_valid'] == true) return 0;
+                  if (row['action'] == 'WAITING_FOR_CONFIRMATION') return 1;
+                  return 2;
+                }
+                return rank(a).compareTo(rank(b));
+              });
+            return Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(bottom: 6),
+                title: Text(
+                  pair,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12,
+                  ),
+                ),
+                subtitle: Text(
+                  readyCount > 0
+                      ? '$readyCount Ready · ${list.length} signal${list.length == 1 ? '' : 's'}'
+                      : '${list.length} signal${list.length == 1 ? '' : 's'}',
+                  style: TextStyle(
+                    color: readyCount > 0
+                        ? const Color(0xFF3DD68C)
+                        : const Color(0xFF8B98A5),
+                    fontSize: 10,
+                  ),
+                ),
+                children: [
+                  for (final row in list)
+                    InkWell(
+                      onTap: () {
+                        setState(() {
+                          _pairSignal = Map<String, dynamic>.from(row);
+                          _style = 'home';
+                        });
+                      },
+                      borderRadius: BorderRadius.circular(7),
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0A1A2A),
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(
+                            color: row['order_valid'] == true
+                                ? const Color(0xFF3DD68C)
+                                : const Color(0xFF34495E),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    row['style_label']?.toString() ??
+                                        row['style']?.toString() ??
+                                        'Signal',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                  Text(
+                                    row['gate'] != null
+                                        ? 'WAITING · ${row['gate']}'
+                                        : row['order_valid'] == true
+                                            ? 'READY · ${row['action']}'
+                                            : 'WATCH · ${row['action']}',
+                                    style: TextStyle(
+                                      color: row['order_valid'] == true
+                                          ? const Color(0xFF3DD68C)
+                                          : const Color(0xFFE6B84D),
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Icon(Icons.show_chart, size: 16),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          }),
+      ],
     );
   }
 
@@ -421,6 +681,7 @@ class _HomeShellState extends State<HomeShell> {
     setState(() => _trendlineTf = value);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('trendline-tf', value);
+    await _loadPairRadar();
   }
 
   Widget _trendlineFramePicker() {
